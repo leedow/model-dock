@@ -9,7 +9,6 @@ import io
 import json
 import math
 import os
-import signal
 import socket
 import sys
 import wave
@@ -18,6 +17,7 @@ from typing import Any
 
 from modeldock.adapters.speech import PRONUNCIADA_MODEL, PRONUNCIADA_WEIGHTS
 from modeldock.errors import DockError
+from modeldock.infrastructure.engine_process import bind_to_parent
 from modeldock.services.files import validate_pronunciation_audio
 
 
@@ -267,16 +267,8 @@ class SpeechEngine:
 
 
 def run() -> None:
-    # Linux sends SIGKILL if the owning Worker exits, including a hard crash.
-    # The second parent check closes the exit-before-prctl race.
-    if sys.platform == "linux" and "MODELDock_ENGINE_PARENT_PID" in os.environ:
-        import ctypes
-
-        parent = int(os.environ["MODELDock_ENGINE_PARENT_PID"])
-        if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
-            raise RuntimeError("Cannot bind engine lifetime to Worker")
-        if os.getppid() != parent:
-            os._exit(1)
+    if "MODELDock_ENGINE_PARENT_PID" in os.environ:
+        bind_to_parent(int(os.environ["MODELDock_ENGINE_PARENT_PID"]))
     # Isolate both Python prints and native library writes, including input text logs.
     protocol = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
     with open(os.devnull, "w") as sink:

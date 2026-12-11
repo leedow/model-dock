@@ -9,6 +9,7 @@ DEFAULT_DESCRIPTIONS = {
     "local.paraformer.asr": "本地 Paraformer 中文语音识别模型，用于音频转写，需部署对应权重与语音依赖。",
     "local.faster_whisper.asr": "基于 Faster-Whisper 的本地多语言语音识别模型，需部署对应权重与语音依赖。",
     "local.kokoro.tts": "本地 Kokoro 语音合成模型，支持配置音色与语速，需部署对应权重与语音依赖。",
+    "local.llama_cpp.chat": "由 Runtime Worker 加载本地 GGUF 权重，提供普通与流式文本对话。",
     "openai_compatible.chat": "通过 OpenAI 兼容服务进行文本对话，支持普通与流式响应，能力取决于上游模型。",
     "anthropic.chat": "通过 Anthropic Messages 协议进行文本对话，支持普通与流式响应，需配置厂商连接。",
     "edge.tts": "通过 Edge 在线语音服务将文字转换为语音，需可用网络，音色取决于服务支持。",

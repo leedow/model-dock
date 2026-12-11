@@ -11,6 +11,8 @@ interface Preset {
   name: string;
   repo: string;
   capability: string;
+  quantization?: string;
+  download_mb?: number;
 }
 interface Download {
   id: string;
@@ -55,6 +57,14 @@ function DownloadPanel() {
               {preset.repo}
             </a>
           </p>
+          {preset.quantization && preset.download_mb && (
+            <p>
+              {t("llamaDownloadDetails", {
+                quantization: preset.quantization,
+                size: (preset.download_mb / 1000).toFixed(2),
+              })}
+            </p>
+          )}
           <Button
             onClick={() => start.mutate(preset.id)}
             loading={start.isPending}

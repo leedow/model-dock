@@ -8,12 +8,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import fakeredis.aioredis
+import httpx
 import uvicorn
 from cryptography.fernet import Fernet
 from modeldock.bootstrap import initialize
 from modeldock.config import Settings
 from modeldock.db import Base
 from modeldock.main import create_app
+from modeldock.services.model_downloads import DownloadManager
 from modeldock.worker import Worker
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -39,11 +41,13 @@ async def lifespan(app):
 
     from browser_providers import install
     from browser_speech import install as install_speech
+    from test_model_downloads import fixture_hub_response
 
     os.environ["MODELDock_BROWSER_KEY"] = "fake-browser-key"
     os.environ["MODELDock_BROWSER_APP"] = "fake-browser-app"
     install()
     install_speech()
+    DownloadManager.client = lambda _: httpx.AsyncClient(transport=httpx.MockTransport(fixture_hub_response))
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     await initialize(sessions, settings)

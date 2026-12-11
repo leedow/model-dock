@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api, json } from "../api";
 import { CodeBlock, PageHeading } from "../components";
 import { useAction, useAuth } from "../hooks";
-import { ApiReference } from "./ApiReference";
+import { ApiReference } from "./ApiReference.tsx";
 import { AiDocumentation } from "./AiDocumentation";
 import { IntegrationGuide } from "./IntegrationGuide";
 import { integrationExample } from "./integrationExample";

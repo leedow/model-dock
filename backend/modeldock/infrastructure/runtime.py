@@ -35,9 +35,14 @@ class RedisRuntimeClient:
                         "cancelled": 409,
                         "model_disabled": 409,
                         "unsupported_capability": 400,
+                        "context_length_exceeded": 400,
                     }.get(error["code"], 503)
                     raise DockError(
-                        error["message"], error["code"], status, error_type=error.get("type", "server_error")
+                        error["message"],
+                        error["code"],
+                        status,
+                        param=error.get("param"),
+                        error_type=error.get("type", "server_error"),
                     )
             await asyncio.sleep(0.1)
         raise DockError("Inference deadline exceeded", "timeout", 504, error_type="server_error")

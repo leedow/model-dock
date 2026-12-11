@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     model_hub_url: str = "https://huggingface.co"
     model_download_max_gb: int = Field(default=10, ge=1, le=100)
     model_download_timeout_seconds: int = Field(default=7200, ge=60, le=86400)
+    llama_server_path: Path | None = None
     static_dir: Path = Path("web/dist")
     admin_username: str = "admin"
     admin_password: str = ""

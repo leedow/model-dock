@@ -16,13 +16,14 @@ import httpx
 from sqlalchemy import select, update
 
 from modeldock.adapters import config_example
+from modeldock.adapters.llama_chat import LLAMA_CHAT_ADAPTER
 from modeldock.adapters.speech import PRONUNCIADA_MODEL, PRONUNCIADA_WEIGHTS
 from modeldock.entities import ModelDownload
 from modeldock.errors import DockError
 
 
 @dataclass(frozen=True)
-class SpeechPreset:
+class ModelPreset:
     name: str
     repo: str
     adapter: str
@@ -30,32 +31,80 @@ class SpeechPreset:
     capability: str = "asr"
     config_overrides: dict[str, Any] = field(default_factory=dict)
     file_directory: str = ""
+    device: str = "cpu"
+    memory_mb: int = 0
+    quantization: str | None = None
+    download_mb: int | None = None
 
     @property
     def config(self) -> dict[str, Any]:
         return {**config_example(self.adapter), **self.config_overrides}
 
 
-CATALOG: dict[str, SpeechPreset] = {
-    "sensevoice": SpeechPreset(
+def gguf_preset(
+    preset_id: str, name: str, repo: str, checkpoint: str, quantization: str, download_mb: int, memory_mb: int
+) -> ModelPreset:
+    return ModelPreset(
+        name,
+        repo,
+        LLAMA_CHAT_ADAPTER,
+        (checkpoint,),
+        capability="chat",
+        config_overrides={"model_path": f"chat/{preset_id}", "checkpoint": checkpoint},
+        device="cuda:0",
+        memory_mb=memory_mb,
+        quantization=quantization,
+        download_mb=download_mb,
+    )
+
+
+CATALOG: dict[str, ModelPreset] = {
+    "nanbeige4.3-3b": gguf_preset(
+        "nanbeige4.3-3b",
+        "Nanbeige4.3-3B",
+        "Nanbeige/Nanbeige4.3-3B-GGUF",
+        "Nanbeige4.3-3B-Q6_K.gguf",
+        "Q6_K",
+        3700,
+        5632,
+    ),
+    "qwen3.5-9b": gguf_preset(
+        "qwen3.5-9b",
+        "Qwen3.5-9B",
+        "unsloth/Qwen3.5-9B-GGUF",
+        "Qwen3.5-9B-Q4_K_M.gguf",
+        "Q4_K_M",
+        5680,
+        8192,
+    ),
+    "qwen3.5-4b": gguf_preset(
+        "qwen3.5-4b",
+        "Qwen3.5-4B",
+        "unsloth/Qwen3.5-4B-GGUF",
+        "Qwen3.5-4B-Q4_K_M.gguf",
+        "Q4_K_M",
+        2740,
+        4608,
+    ),
+    "sensevoice": ModelPreset(
         "SenseVoiceSmall",
         "FunAudioLLM/SenseVoiceSmall",
         "local.sensevoice.asr",
         ("model.pt", "config.yaml", "configuration.json", "am.mvn", "chn_jpn_yue_eng_ko_spectok.bpe.model"),
     ),
-    "paraformer": SpeechPreset(
+    "paraformer": ModelPreset(
         "Paraformer Chinese streaming",
         "funasr/paraformer-zh-streaming",
         "local.paraformer.asr",
         ("model.pt", "config.yaml", "configuration.json", "am.mvn", "tokens.json", "seg_dict"),
     ),
-    "faster-whisper": SpeechPreset(
+    "faster-whisper": ModelPreset(
         "Faster-Whisper base",
         "Systran/faster-whisper-base",
         "local.faster_whisper.asr",
         ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt"),
     ),
-    "kokoro": SpeechPreset(
+    "kokoro": ModelPreset(
         "Kokoro Chinese 1.1",
         "hexgrad/Kokoro-82M-v1.1-zh",
         "local.kokoro.tts",
@@ -63,7 +112,7 @@ CATALOG: dict[str, SpeechPreset] = {
         capability="tts",
     ),
     **{
-        f"pronunciada-{precision}": SpeechPreset(
+        f"pronunciada-{precision}": ModelPreset(
             f"Pronunciada · {precision.upper()}",
             f"anyspeech/{PRONUNCIADA_MODEL}",
             "local.pronunciada.pronunciation",

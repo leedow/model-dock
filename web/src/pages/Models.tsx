@@ -101,6 +101,7 @@ export function ModelsPage() {
   const selectedAdapter = Form.useWatch("adapter", form) || "mock.chat";
   const configText = Form.useWatch("config", form) as string | undefined;
   const pronunciation = selectedAdapter === "local.pronunciada.pronunciation";
+  const localText = selectedAdapter === "local.llama_cpp.chat";
   const pronunciationConfig = pronunciation
     ? parseAdapterConfig(configText)
     : null;
@@ -653,7 +654,10 @@ export function ModelsPage() {
                   const descriptor = adapters.data?.data.find(
                     (a) => a.name === value,
                   );
-                  const cpuOnly = value === "local.pronunciada.pronunciation";
+                  const startsOnCpu =
+                    descriptor?.remote ||
+                    descriptor?.local_speech ||
+                    descriptor?.supports_cuda;
                   form.setFieldsValue({
                     config: JSON.stringify(
                       descriptor?.config_example || {},
@@ -661,14 +665,9 @@ export function ModelsPage() {
                       2,
                     ),
                     enabled: false,
-                    device:
-                      descriptor?.remote || descriptor?.local_speech || cpuOnly
-                        ? "cpu"
-                        : "virtual:0",
-                    memory_mb:
-                      descriptor?.remote || descriptor?.local_speech || cpuOnly
-                        ? 0
-                        : 1024,
+                    device: startsOnCpu ? "cpu" : "virtual:0",
+                    memory_mb: startsOnCpu ? 0 : 1024,
+                    ...(value === "local.llama_cpp.chat" && { concurrency: 1 }),
                   });
                 }}
                 options={adapters.data?.data
@@ -706,7 +705,8 @@ export function ModelsPage() {
                 options={[
                   ...(!descriptor?.local_speech &&
                   !descriptor?.remote &&
-                  !pronunciation
+                  !pronunciation &&
+                  !localText
                     ? [
                         {
                           value: "virtual:0",
@@ -728,7 +728,7 @@ export function ModelsPage() {
               <InputNumber min={0} max={1048576} />
             </Form.Item>
             <Form.Item name="concurrency" label={t("concurrency")}>
-              <InputNumber min={1} max={32} />
+              <InputNumber min={1} max={32} disabled={localText} />
             </Form.Item>
             <Form.Item name="timeout_seconds" label={t("timeout")}>
               <InputNumber min={1} max={3600} />

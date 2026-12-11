@@ -395,6 +395,14 @@ class OpenAIChatAdapter(RemoteAdapter):
             headers["x-goog-api-client"] = "modeldock/0.1.0"
         return headers
 
+    async def _http_chat_error(self, response: httpx.Response) -> DockError:
+        return chat_error(response.status_code)
+
+    def _stream_chat_error(self, item: dict[str, Any]) -> DockError | None:
+        if "error" in item:
+            return DockError("Provider stream failed", "upstream_error", 502)
+        return None
+
     async def infer(self, payload: dict[str, Any]) -> InferenceResult:
         assert self.client
         try:
@@ -402,7 +410,7 @@ class OpenAIChatAdapter(RemoteAdapter):
                 self.config.base_url + "/chat/completions", headers=self.headers(), json=self.body(payload)
             )
             if not response.is_success:
-                raise chat_error(response.status_code)
+                raise await self._http_chat_error(response)
             data = response.json()
             if not isinstance(data, dict) or "error" in data:
                 raise invalid_chat()
@@ -447,7 +455,7 @@ class OpenAIChatAdapter(RemoteAdapter):
                 json=self.body(payload),
             ) as response:
                 if not response.is_success:
-                    raise chat_error(response.status_code)
+                    raise await self._http_chat_error(response)
                 async for data in sse_data(response):
                     if data == "[DONE]":
                         if not finished:
@@ -456,8 +464,8 @@ class OpenAIChatAdapter(RemoteAdapter):
                     item = json.loads(data)
                     if not isinstance(item, dict):
                         raise invalid_chat()
-                    if "error" in item:
-                        raise DockError("Provider stream failed", "upstream_error", 502)
+                    if error := self._stream_chat_error(item):
+                        raise error
                     choices = item.get("choices", [])
                     if not isinstance(choices, list):
                         raise invalid_chat()

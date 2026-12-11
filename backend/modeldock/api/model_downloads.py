@@ -4,6 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from modeldock.entities import Model, ModelDownload, User
 from modeldock.errors import DockError
@@ -17,6 +18,9 @@ router = APIRouter(prefix="/api/v1/model-downloads", tags=["Model downloads"])
 class DownloadInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     preset: Literal[
+        "nanbeige4.3-3b",
+        "qwen3.5-9b",
+        "qwen3.5-4b",
         "sensevoice",
         "paraformer",
         "faster-whisper",
@@ -38,6 +42,11 @@ async def catalog(principal: Principal = Depends(admin)):
                 "adapter": preset.adapter,
                 "capability": preset.capability,
                 "config": preset.config,
+                **(
+                    {"quantization": preset.quantization, "download_mb": preset.download_mb}
+                    if preset.quantization
+                    else {}
+                ),
             }
             for key, preset in CATALOG.items()
         ]
@@ -121,12 +130,15 @@ async def register(download_id: str, request: Request, principal: Principal = De
             capability=preset.capability,
             adapter=preset.adapter,
             config=preset.config,
-            device="cpu",
-            memory_mb=0,
+            device=preset.device,
+            memory_mb=preset.memory_mb,
             enabled=False,
             concurrency=1,
             timeout_seconds=300,
         )
         session.add(model)
-        await session.commit()
+        try:
+            await session.commit()
+        except IntegrityError:
+            raise DockError("A model with this name already exists", "model_exists", 409) from None
         return model_public(model)

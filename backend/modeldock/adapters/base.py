@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,7 +39,7 @@ class Adapter(Protocol):
     async def unload(self) -> None: ...
     async def health(self) -> bool: ...
     async def infer(self, payload: dict[str, Any]) -> InferenceResult: ...
-    def stream(self, payload: dict[str, Any]) -> AsyncIterator[str | StreamEvent]: ...
+    def stream(self, payload: dict[str, Any]) -> AsyncGenerator[str | StreamEvent, None]: ...
     async def cancel(self, task_id: str) -> None: ...
 
 
@@ -91,7 +91,7 @@ class BaseAdapter:
     async def infer(self, payload: dict[str, Any]) -> InferenceResult:
         raise NotImplementedError
 
-    async def stream(self, payload: dict[str, Any]) -> AsyncIterator[str | StreamEvent]:
+    async def stream(self, payload: dict[str, Any]) -> AsyncGenerator[str | StreamEvent, None]:
         raise DockError("Streaming unsupported", "unsupported_capability")
         yield ""  # pragma: no cover
 

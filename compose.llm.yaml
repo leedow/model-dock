@@ -1,0 +1,9 @@
+# Use with compose.yaml and compose.gpu.yaml on an NVIDIA GPU host.
+services:
+  worker:
+    image: modeldock-llm-worker:0.1.0
+    platform: linux/amd64
+    build:
+      target: llm-worker
+    environment:
+      MODELDock_LLAMA_SERVER_PATH: /opt/llama/llama-server

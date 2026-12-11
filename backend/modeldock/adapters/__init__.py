@@ -6,6 +6,7 @@ from modeldock.adapters.base import BaseAdapter
 from modeldock.adapters.cosyvoice import CosyVoiceAdapter
 from modeldock.adapters.descriptions import adapter_descriptions
 from modeldock.adapters.edge_speech import EdgeTTSAdapter
+from modeldock.adapters.llama_chat import LLAMA_CHAT_ADAPTER, LlamaChatAdapter
 from modeldock.adapters.mock import MockASRAdapter, MockChatAdapter, MockImageAdapter, MockTTSAdapter
 from modeldock.adapters.remote import (
     AnthropicChatAdapter,
@@ -31,6 +32,7 @@ from modeldock.adapters.speech import (
 from modeldock.errors import DockError
 
 REGISTRY: dict[str, type[BaseAdapter]] = {
+    LLAMA_CHAT_ADAPTER: LlamaChatAdapter,
     "cosyvoice.tts": CosyVoiceAdapter,
     "edge.tts": EdgeTTSAdapter,
     "local.sensevoice.asr": SenseVoiceAdapter,
@@ -137,6 +139,11 @@ def parameter_schema(capability: str) -> dict[str, Any]:
 
 
 def config_example(name: str) -> dict[str, Any]:
+    if name == LLAMA_CHAT_ADAPTER:
+        return {
+            "model_path": "chat/qwen3.5-4b",
+            "checkpoint": "Qwen3.5-4B-Q4_K_M.gguf",
+        }
     if name == "cosyvoice.tts":
         return {
             "base_url": "http://127.0.0.1:50000",

@@ -4,6 +4,10 @@
 
 语音扩展支持 SenseVoice、Paraformer、Faster-Whisper、Kokoro、Pronunciada、ZipVoice 与 Edge。管理员可在 **模型管理 → 主模型下载** 下载本地权重，查看进度、取消和创建配置。安装及版本切换见 [语音模型指南](docs/SPEECH.md)。
 
+本地文本支持 Nanbeige4.3-3B、Qwen3.5-9B 和 Qwen3.5-4B。管理员可从同一下载入口安装 GGUF 权重，启用后通过标准对话 API 调用。英文和中文的 GPU Worker 启用步骤见 [本地文本模型部署](docs/ADAPTERS.md#本地文本模型--local-text-models)。
+
+Local text chat supports Nanbeige4.3-3B, Qwen3.5-9B and Qwen3.5-4B through the same model downloads drawer and Chat Completions API. See [local text deployment](docs/ADAPTERS.md#本地文本模型--local-text-models) for the optional GPU Worker.
+
 已提供厂商连接管理，支持 OpenAI、Claude、Gemini、DeepSeek、通义千问、豆包、Kimi、智谱与自定义 OpenAI 兼容文本服务。管理员在界面保存加密密钥，同一连接可供多个模型复用；部署时需配置 `MODELDock_PROVIDER_ENCRYPTION_KEY`，步骤见 [第三方服务接入](docs/PROVIDERS.md)。
 
 另提供可选的 RunningHub、ComfyUI、火山引擎 TTS、CosyVoice 自部署语音服务和 WhisperX 字幕 Adapter，支持视频与图像编辑。配置与边界见 [第三方服务接入](docs/PROVIDERS.md)；默认仍只运行 Mock，不导入凭据或模型/工作流预设。

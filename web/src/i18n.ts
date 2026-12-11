@@ -309,6 +309,16 @@ export const zh = {
   providerError_upstream_unsupported_response:
     "厂商返回了当前不支持的响应类型。",
   providerError_unsupported_parameter: "该模型不支持所提供的参数或消息排列。",
+  providerError_llama_engine_missing: "Worker 尚未配置 llama-server。",
+  providerError_llama_engine_load_failed:
+    "本地推理引擎加载失败，请检查权重、显卡驱动和 Worker 部署。",
+  providerError_model_files_missing:
+    "Worker 找不到模型权重，请先下载或检查权重位置。",
+  providerError_llama_weights_invalid: "模型权重不是有效的 GGUF 文件。",
+  providerError_llama_engine_unavailable: "本地推理引擎已停止，请重试。",
+  providerError_llama_inference_failed: "本地文本生成失败，请检查请求或重试。",
+  providerError_context_length_exceeded:
+    "本地模型的上下文上限为 4,096 token。请缩短输入或降低输出上限。",
   providerParameters: "请求参数",
   providerSpeechText: "语音合成文本",
   video: "视频",
@@ -533,7 +543,8 @@ export const zh = {
   modelRevision: "模型版本",
   registerDownloadedModel: "创建模型配置",
   downloadHint:
-    "点击后由 Worker 从 Hugging Face 下载主模型及必要文件，可能占用数百 MB 到数 GB。权重存放于本地忽略目录；下载成功后创建停用的 CPU 模型配置。运行前需安装对应语音依赖。",
+    "Worker 从 Hugging Face 下载权重并保存到本地。完成后可创建停用的模型配置。运行本地文本模型需要启用 GPU Worker，运行语音模型需要安装对应依赖。",
+  llamaDownloadDetails: "{{quantization}} · 约 {{size}} GB · 默认 CUDA",
   downloadErrors: {
     download_failed: "下载失败，请检查 Worker 网络和模型源后重试。",
     download_timeout: "下载超时，可重试。",
@@ -984,6 +995,18 @@ const en: {
     "The provider returned an unsupported response type.",
   providerError_unsupported_parameter:
     "The model does not support the parameters or message arrangement.",
+  providerError_llama_engine_missing: "Configure llama-server for the Worker.",
+  providerError_llama_engine_load_failed:
+    "The local engine could not load. Check the model weights, GPU driver and Worker deployment.",
+  providerError_model_files_missing:
+    "The Worker could not find the model weights. Download them or check their location.",
+  providerError_llama_weights_invalid: "The weights are not a valid GGUF file.",
+  providerError_llama_engine_unavailable:
+    "The local engine stopped. Please retry.",
+  providerError_llama_inference_failed:
+    "Local generation failed. Check the request or retry.",
+  providerError_context_length_exceeded:
+    "The local model has a 4,096-token context. Shorten the input or lower the output limit.",
   providerParameters: "Request parameters",
   modelDownloads: "Model downloads",
   downloadModel: "Download model",
@@ -991,7 +1014,9 @@ const en: {
   modelRevision: "Model revision",
   registerDownloadedModel: "Create model configuration",
   downloadHint:
-    "The Worker downloads the main model and required files from Hugging Face, using hundreds of MB to several GB. Weights stay in the local ignored directory. After downloading, create a disabled CPU model configuration. Install the corresponding speech dependencies before running it.",
+    "The Worker downloads weights from Hugging Face and stores them locally. When the download finishes, you can create a disabled model configuration. Enable the GPU Worker for local text models or install the required dependencies for speech models.",
+  llamaDownloadDetails:
+    "{{quantization}} · Approx. {{size}} GB · CUDA by default",
   downloadErrors: {
     download_failed:
       "Download failed. Check Worker connectivity and the model source, then retry.",

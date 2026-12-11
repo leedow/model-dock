@@ -29,3 +29,30 @@ ENV PATH="/app/.venv/bin:$PATH" MODELDock_DATA_DIR=/data MODELDock_STATIC_DIR=/a
 USER modeldock
 EXPOSE 8000
 CMD ["modeldock-api"]
+
+# RTX 40-series build. Compile on Ubuntu 22.04 so its glibc baseline is also
+# supported by the Debian Bookworm application image.
+FROM nvidia/cuda:12.8.1-devel-ubuntu22.04 AS llama-build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates cmake git \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch v1.1.1 https://github.com/ggml-org/llama.cpp.git /llama.cpp \
+    && cmake -S /llama.cpp -B /llama.cpp/build -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 \
+        -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF \
+    && cmake --build /llama.cpp/build --target llama-server --parallel 2 \
+    && mkdir -p /llama-runtime/lib \
+    && cp /llama.cpp/build/bin/llama-server /llama.cpp/LICENSE /llama-runtime/ \
+    && cd /usr/local/cuda/targets/x86_64-linux/lib \
+    && cp -L libcudart.so.12 libcublas.so.12 libcublasLt.so.12 libnvJitLink.so.12 /llama-runtime/lib/
+
+FROM runtime AS llm-worker
+COPY --from=llama-build /llama-runtime /opt/llama
+ENV MODELDock_LLAMA_SERVER_PATH=/opt/llama/llama-server \
+    LD_LIBRARY_PATH=/opt/llama/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64 \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+RUN ldd /opt/llama/llama-server > /tmp/llama-libraries \
+    && awk '/not found/ && $1 != "libcuda.so.1" { print; missing=1 } END { exit missing }' /tmp/llama-libraries \
+    && rm /tmp/llama-libraries
+
+# Keep plain `docker build` and the standard Compose stack on the lightweight image.
+FROM runtime AS default

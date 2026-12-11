@@ -10,6 +10,33 @@ from modeldock.services.model_downloads import CATALOG, DownloadManager
 from sqlalchemy import select
 
 
+def fixture_file(name):
+    prefix = "GGUF" if name.endswith(".gguf") else "fixture:"
+    return (prefix + name).encode()
+
+
+def fixture_hub_response(request):
+    names = {name for preset in CATALOG.values() if preset.repo in request.url.path for name in preset.files}
+    files = {name: fixture_file(name) for name in sorted(names | {"README.md"})}
+    if "/api/models/" in request.url.path:
+        return httpx.Response(
+            200,
+            json={
+                "sha": "a" * 40,
+                "siblings": [
+                    {
+                        "rfilename": name,
+                        "size": len(content),
+                        "blobId": hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest(),
+                    }
+                    for name, content in files.items()
+                ],
+            },
+        )
+    name = request.url.path.split("/resolve/" + "a" * 40 + "/", 1)[1]
+    return httpx.Response(200, content=files[name])
+
+
 @pytest.fixture
 def download_hub(monkeypatch):
     options = {"bad_hash": False, "redirect": False, "hold": False, "short": False, "fail_once": ""}
@@ -27,31 +54,13 @@ def download_hub(monkeypatch):
         if options["fail_once"] and request.url.path.endswith(options["fail_once"]):
             options["fail_once"] = ""
             raise httpx.ConnectError("Interrupted fixture connection", request=request)
-        names = {
-            name for preset in CATALOG.values() if preset.repo in request.url.path for name in preset.files
-        }
-        files = {name: ("fixture:" + name).encode() for name in sorted(names | {"README.md"})}
         if "/api/models/" in request.url.path:
-            return httpx.Response(
-                200,
-                json={
-                    "sha": "a" * 40,
-                    "siblings": [
-                        {
-                            "rfilename": name,
-                            "size": len(content),
-                            "blobId": hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest(),
-                        }
-                        for name, content in files.items()
-                    ],
-                },
-            )
+            return fixture_hub_response(request)
         if options["hold"]:
             return httpx.Response(200, stream=BlockingBody())
         if options["redirect"]:
             return httpx.Response(302, headers={"location": "http://127.0.0.1/private"})
-        name = request.url.path.split("/resolve/" + "a" * 40 + "/", 1)[1]
-        content = files[name]
+        content = fixture_hub_response(request).content
         if options["bad_hash"]:
             content = b"x" * len(content)
         if options["short"]:
@@ -89,11 +98,13 @@ async def test_download_verified_snapshot_and_register(system, download_hub, tmp
     assert (target / ".modeldock-manifest.json").is_file()
     assert not (app.state.settings.models_dir / ".downloads" / row["id"]).exists()
     for name in CATALOG[preset].files:
-        assert (target / CATALOG[preset].file_directory / name).read_bytes() == ("fixture:" + name).encode()
+        assert (target / CATALOG[preset].file_directory / name).read_bytes() == fixture_file(name)
     registered = await client.post(f"/api/v1/model-downloads/{row['id']}/register")
     assert registered.status_code == 201, registered.text
     model = registered.json()
-    assert model["enabled"] is False and model["device"] == "cpu"
+    assert model["enabled"] is False
+    assert model["device"] == CATALOG[preset].device
+    assert model["memory_mb"] == CATALOG[preset].memory_mb
     assert model["adapter"] == CATALOG[preset].adapter
     assert model["capability"] == CATALOG[preset].capability
     assert model["config"] == CATALOG[preset].config
@@ -142,14 +153,15 @@ async def test_failed_download_cleans_partial_and_preserves_existing(
     assert (target / "keep.txt").read_text() == "user owned weights"
 
 
-async def test_cancel_duplicate_and_no_arbitrary_source(system, download_hub, tmp_path):
+@pytest.mark.parametrize("preset", ["kokoro", "qwen3.5-9b"])
+async def test_cancel_duplicate_and_no_arbitrary_source(system, download_hub, tmp_path, preset):
     client, app, _ = system
     app.state.settings.models_dir = tmp_path / "weights"
     download_hub[0]["hold"] = True
-    response = await client.post("/api/v1/model-downloads", json={"preset": "kokoro"})
+    response = await client.post("/api/v1/model-downloads", json={"preset": preset})
     download_id = response.json()["id"]
     await asyncio.wait_for(download_hub[2].wait(), 3)
-    assert (await client.post("/api/v1/model-downloads", json={"preset": "kokoro"})).status_code == 409
+    assert (await client.post("/api/v1/model-downloads", json={"preset": preset})).status_code == 409
     assert (
         await client.post("/api/v1/model-downloads", json={"preset": "kokoro", "url": "http://internal/"})
     ).status_code == 422

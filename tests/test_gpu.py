@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import ctypes
 import json
 import os
 import signal
@@ -79,6 +80,34 @@ def test_probe_uses_visible_logical_devices_and_actual_free_memory(torch_cuda):
     assert result["devices"][1]["free_mb"] == 3072
     torch_cuda.is_available = lambda: False
     assert snapshot() == {"devices": [], "error": "gpu_unavailable"}
+
+
+def test_text_worker_probes_cuda_without_torch(monkeypatch):
+    def write(pointer, value):
+        pointer._obj.value = value
+        return 0
+
+    def memory(free, total):
+        write(free, 3 * 1024**3)
+        return write(total, 12 * 1024**3)
+
+    released = []
+    driver = SimpleNamespace(
+        cuInit=lambda _: 0,
+        cuDeviceGetCount=lambda count: write(count, 1),
+        cuDeviceGet=lambda device, index: write(device, index),
+        cuDeviceGetName=lambda name, _length, _device: write(ctypes.byref(name), b"Fixture GPU"),
+        cuDevicePrimaryCtxRetain=lambda context, _device: write(context, 1),
+        cuCtxSetCurrent=lambda _: 0,
+        cuMemGetInfo_v2=memory,
+        cuDevicePrimaryCtxRelease_v2=lambda device: released.append(device.value),
+    )
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(ctypes, "CDLL", lambda name: driver if name == "libcuda.so.1" else None)
+    assert snapshot() == {
+        "devices": [{"id": "cuda:0", "name": "Fixture GPU", "free_mb": 3072, "total_mb": 12288}]
+    }
+    assert released == [0]
 
 
 @pytest.mark.parametrize("engine", ["sensevoice", "paraformer", "faster_whisper", "kokoro"])

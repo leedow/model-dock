@@ -3,6 +3,8 @@ from unicodedata import name as unicode_name
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from modeldock.adapters.llama_chat import LLAMA_CHAT_ADAPTER
+
 Capability = Literal["chat", "image", "tts", "asr", "pronunciation", "video", "subtitle"]
 
 
@@ -65,28 +67,23 @@ class ModelInput(StrictInput):
     idle_seconds: int = Field(default=600, ge=1, le=86400)
 
     @model_validator(mode="after")
-    def speech_device(self) -> "ModelInput":
+    def local_device(self) -> "ModelInput":
         if self.adapter == "local.pronunciada.pronunciation" and self.device != "cpu":
             raise ValueError("Pronunciada requires the cpu device")
-        if (
-            self.adapter
-            in {
-                "local.sensevoice.asr",
-                "local.paraformer.asr",
-                "local.faster_whisper.asr",
-                "local.kokoro.tts",
-            }
-            and self.device == "virtual:0"
-        ):
-            raise ValueError("Local speech adapters require cpu or cuda:N")
+        local_cuda = {
+            LLAMA_CHAT_ADAPTER,
+            "local.sensevoice.asr",
+            "local.paraformer.asr",
+            "local.faster_whisper.asr",
+            "local.kokoro.tts",
+        }
+        if self.adapter in local_cuda and self.device == "virtual:0":
+            raise ValueError("Local adapters require cpu or cuda:N")
+        if self.adapter == LLAMA_CHAT_ADAPTER and self.concurrency != 1:
+            raise ValueError("Local text models require concurrency 1")
         if self.device.startswith("cuda:"):
-            if self.adapter not in {
-                "local.sensevoice.asr",
-                "local.paraformer.asr",
-                "local.faster_whisper.asr",
-                "local.kokoro.tts",
-            }:
-                raise ValueError("CUDA is supported only by local speech adapters")
+            if self.adapter not in local_cuda:
+                raise ValueError("This adapter does not support CUDA")
             if self.memory_mb == 0:
                 raise ValueError("CUDA models require a positive memory_mb budget")
         if (

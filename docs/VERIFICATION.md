@@ -1,5 +1,23 @@
 # 验证记录
 
+## 2026-12-11 本地文本上下文错误与引擎恢复
+
+替身引擎复现了普通请求、流式请求的上游 HTTP 400 和 SSE 错误事件。修复后，三种路径都返回 `context_length_exceeded`，后续正常请求复用原进程。另验证了空闲引擎退出后恢复为未加载状态并释放显存预留，管理员可以加载新进程。
+
+后端全量 201 项通过、5 项跳过。专用 PostgreSQL/Redis 回归 11 项通过，Playwright 2 项通过。Ruff、mypy、前端 lint、9 项 Vitest、格式和构建检查通过。验证使用合成权重与替身引擎。
+
+English: Verified context errors from regular HTTP responses, streaming HTTP errors and SSE error events. Each path returned `context_length_exceeded`, and the next valid request reused the same engine. An idle engine exit released its VRAM reservation and set model state to unloaded, allowing an administrator to start a new process. Static and frontend checks passed, along with 201 backend tests (five skipped), 11 disposable PostgreSQL/Redis tests and two Playwright tests. Verification used synthetic weights and a stand-in engine.
+
+## 2026-12-11 本地 GGUF 文本模型
+
+使用合成权重和 `llama-server` 替身验证三个文本模型的下载校验、注册、普通与流式调用、业务 Key 授权，以及取消或超时后回收并重新加载推理进程。下载测试使用临时数据库和模型目录。
+
+Ruff check/format、mypy、前端 lint、9 项 Vitest、构建和格式检查均通过。临时 SQLite/fakeredis 回归 197 项通过、5 项跳过。专用 PostgreSQL 18 和 Redis 8.6 上的下载与推理集成测试 27 项通过，临时实例已清理。Playwright 下载注册及模型来源 2 项通过。Compose 合并配置检查通过，确认 CUDA 仅配置给可选 Worker。前端构建仍有包体积提示。
+
+未下载真实权重。宿主没有可用的 Docker daemon，因此 GPU Worker 镜像构建和真实 RTX 4070 推理、显存占用仍待部署验证。
+
+English: Synthetic weights and a stand-in `llama-server` exercised verified downloads, registration, regular and streaming chat, API key authorization, and engine cleanup and reload after cancellation or timeout. Static and frontend checks passed, as did 197 SQLite/fakeredis tests (five skipped), 27 disposable PostgreSQL/Redis integration tests and two Playwright tests. The merged Compose config enables CUDA for the optional Worker only. The frontend build reports a chunk size warning. No real weights were downloaded. The host had no available Docker daemon. The GPU image build, RTX 4070 inference and VRAM usage remain unverified.
+
 ## 2026-11-24：API Key 编辑与发音评测授权
 
 宿主 API 按原配置重启后，检查了工作台构建、编辑接口及服务就绪状态，原 Runtime Worker 持续在线。现有业务 Key 的授权列表新增 `pronunciada-zh`，读回复核保留原有 7 项授权。发音评测任务使用离线夹具验证既有 Bearer 密钥在授权编辑后可继续调用。

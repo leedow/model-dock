@@ -37,6 +37,10 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "对接本地 Kokoro 引擎进行语音合成，可配置音色与语速，需要模型权重及语音依赖。",
         "Connects a local Kokoro speech engine with configurable voices and speed; requires model weights and speech dependencies.",
     ),
+    "local.llama_cpp.chat": (
+        "由 Worker 启停本地 llama.cpp 引擎，使用 GGUF 权重提供纯文本对话和流式输出。",
+        "Runs a Worker-managed llama.cpp engine with local GGUF weights for text chat and streaming.",
+    ),
     "openai_compatible.chat": (
         "对接 OpenAI 兼容文本服务，支持普通与流式对话，可通过厂商连接复用凭据；具体能力取决于上游模型。",
         "Connects OpenAI-compatible text services for regular and streaming chat, with reusable provider credentials; capabilities depend on the upstream model.",

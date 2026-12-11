@@ -15,6 +15,7 @@ from sqlalchemy import delete, select, update
 
 from modeldock.adapters import REGISTRY
 from modeldock.adapters.base import BaseAdapter, ExecutionContext, InputFile, StreamEvent, execution_context
+from modeldock.adapters.llama_chat import LlamaChatAdapter
 from modeldock.adapters.remote import RemoteAdapter
 from modeldock.adapters.speech import LocalSpeechAdapter
 from modeldock.config import get_settings
@@ -149,8 +150,13 @@ class Worker:
 
     async def load(self, model: Model, *, control: bool = False) -> BaseAdapter | None:
         async with self.resource_lock:
-            if model.id in self.adapters:
-                return self.adapters[model.id]
+            existing = self.adapters.get(model.id)
+            if existing is not None:
+                if not isinstance(existing, LlamaChatAdapter) or await existing.health():
+                    return existing
+                await existing.unload()
+                self.adapters.pop(model.id)
+                self.models.pop(model.id)
             adapter: BaseAdapter | None = None
             try:
                 async with self.sessions() as session:
@@ -171,6 +177,8 @@ class Worker:
                     adapter = cls(config)
                     if isinstance(adapter, LocalSpeechAdapter):
                         adapter.device = model.device
+                    if isinstance(adapter, LlamaChatAdapter):
+                        adapter.configure_runtime(self.settings, model.device)
                     if connection:
                         if not isinstance(adapter, RemoteAdapter):
                             raise DockError("Connection requires remote adapter", "invalid_adapter")
@@ -183,10 +191,15 @@ class Worker:
                 await adapter.load()
                 if not await adapter.health():
                     raise DockError("Adapter health check failed", "adapter_unhealthy", 503)
-            except BaseException:
+            except BaseException as exc:
                 if adapter:
                     await adapter.unload()
-                await self.model_state(model.id, state="error", last_error="Model loading failed")
+                message = (
+                    exc.error["message"]
+                    if isinstance(adapter, LlamaChatAdapter) and isinstance(exc, DockError)
+                    else "Model loading failed"
+                )
+                await self.model_state(model.id, state="error", last_error=message)
                 raise
             self.adapters[model.id], self.models[model.id] = adapter, model
             self.last_used[model.id] = time.time()
@@ -290,16 +303,17 @@ class Worker:
                     token = execution_context.set(ctx)
                     if task.payload.get("stream"):
                         fragments = []
-                        async for fragment in adapter.stream(task.payload):
-                            if isinstance(fragment, StreamEvent):
-                                if fragment.usage is not None:
-                                    ctx.usage = fragment.usage
-                                if fragment.finish_reason:
-                                    ctx.finish_reason = fragment.finish_reason
-                                fragment = fragment.text
-                            if fragment:
-                                fragments.append(fragment)
-                                await self.event(task_id, {"delta": fragment})
+                        async with contextlib.aclosing(adapter.stream(task.payload)) as stream:
+                            async for fragment in stream:
+                                if isinstance(fragment, StreamEvent):
+                                    if fragment.usage is not None:
+                                        ctx.usage = fragment.usage
+                                    if fragment.finish_reason:
+                                        ctx.finish_reason = fragment.finish_reason
+                                    fragment = fragment.text
+                                if fragment:
+                                    fragments.append(fragment)
+                                    await self.event(task_id, {"delta": fragment})
                         text = "".join(fragments)
                         data: dict[str, Any] = {
                             "text": text,
@@ -399,6 +413,15 @@ class Worker:
                 self.active[model.id] -= 1
                 self.last_used[model.id] = time.time()
                 await self.model_state(model.id, active=self.active[model.id], last_used=time.time())
+                if isinstance(self.adapters.get(model.id), LlamaChatAdapter):
+                    async with self.resource_lock:
+                        local = self.adapters.get(model.id)
+                        if (
+                            isinstance(local, LlamaChatAdapter)
+                            and not self.active[model.id]
+                            and not await local.health()
+                        ):
+                            await self._unload_locked(model.id)
 
     async def finish(self, task_id: str, status: str, **values: Any) -> None:
         async with self.sessions() as session:
@@ -441,8 +464,13 @@ class Worker:
                 self.jobs[task_id].cancel()
         async with self.resource_lock:
             for model_id, model in list(self.models.items()):
-                if not self.active[model_id] and (
-                    model_id in disabled or now - self.last_used.get(model_id, now) >= model.idle_seconds
+                if self.active[model_id]:
+                    continue
+                adapter = self.adapters.get(model_id)
+                if (
+                    model_id in disabled
+                    or now - self.last_used.get(model_id, now) >= model.idle_seconds
+                    or (isinstance(adapter, LlamaChatAdapter) and not await adapter.health())
                 ):
                     await self._unload_locked(model_id)
         if now - self.last_maintenance < 30:

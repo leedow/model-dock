@@ -11,7 +11,7 @@ AI entry points: `/llms.txt` (index), `/llms-full.txt` (full context), and `/ai-
 Read the [application integration guide](INTEGRATION.md) for preparation, keys, discovery, inputs, sync/async selection and result consumption. It explains the purpose and next step for every business endpoint and includes a runnable upload/transcription example. This page provides field and protocol details.
 
 
-## 本地语音与主模型下载
+## 本地模型与主模型下载 / Local models and downloads
 
 语音协议继续使用 `/v1/audio/transcriptions`、`/v1/audio/speech` 和 `/v1/tasks`。配置示例由 `/api/v1/adapters` 返回。`local_speech=true` 表示本地语音引擎，`supports_cuda=true` 的适配器还可配置 `cuda:N`。CUDA 需正数 `memory_mb` 且 Worker 显式启用 GPU。PCM WAV、格式、音色和安装见 [语音指南](SPEECH.md)。真实语音返回 `mock=false`。
 
@@ -21,15 +21,15 @@ Speech uses `/v1/audio/transcriptions`, `/v1/audio/speech` and `/v1/tasks`. `/ap
 
 | 方法与路径 | 行为 |
 |---|---|
-| `GET /api/v1/model-downloads/catalog` | 四个主模型预设及 Adapter、配置、仓库 |
+| `GET /api/v1/model-downloads/catalog` | 主模型预设及 Adapter、配置、仓库。文本预设额外返回 `quantization` 和估算的 `download_mb`（十进制 MB） |
 | `GET /api/v1/model-downloads` | 当前管理员最近 100 个下载记录 |
-| `POST /api/v1/model-downloads` | `{"preset":"sensevoice"}`，可选 `paraformer`、`faster-whisper`、`kokoro`；返回 202 |
+| `POST /api/v1/model-downloads` | 提交目录中的 `preset` ID，例如 `{"preset":"qwen3.5-4b"}`，返回 202 |
 | `POST /api/v1/model-downloads/{id}/cancel` | 取消当前管理员的排队/执行中下载，返回 202；轮询确认终态 |
-| `POST /api/v1/model-downloads/{id}/register` | 已成功下载创建停用 CPU 模型，返回 201；同名冲突返回 409 |
+| `POST /api/v1/model-downloads/{id}/register` | 为已成功下载的权重创建停用模型，文本预设默认 `cuda:0`，语音预设默认 `cpu`。返回 201，同名冲突返回 409 |
 
 下载记录包含 `id`、`preset`、`status`（queued/running/succeeded/failed/cancelled）、`downloaded_bytes`、`total_bytes`、`current_file`、`revision`、`error_code`、`cancel_requested`、时间戳。不暴露用户磁盘绝对路径、签名下载 URL 或凭据。未知预设/额外字段返回 422，已有活动下载返回 409 `download_busy`，跨用户记录返回 404。失败代码包括 `download_failed`、`download_timeout`、`download_checksum_failed`、`download_disk_full`、`download_size_limit`、`download_manifest_invalid`、`download_redirect_invalid`、`model_path_exists`、`worker_lost`。
 
-English: Speech uses the existing synchronous and task APIs. Download endpoints require an administrator session and CSRF for writes, reject API keys, and scope records to the creating user. Only four curated presets are accepted. Downloads expose persisted byte progress and a pinned revision; successful snapshots can be registered as disabled CPU models. See [speech configuration and limits](SPEECH.md).
+English: Download endpoints require an administrator session and CSRF for writes, reject API keys, and scope records to the creating user. Submit a preset ID from the catalog. Text presets also advertise `quantization` and `download_mb` in decimal MB. Downloads expose persisted byte progress and a pinned revision. Register a verified snapshot to create a disabled model on the preset device, CUDA for local text and CPU for speech. See [local text deployment](ADAPTERS.md#本地文本模型--local-text-models).
 
 版本前缀为 `/v1`（业务）和 `/api/v1`（管理）。Swagger `/docs`、OpenAPI `/openapi.json` 可在本地访问。业务接口使用 `Authorization: Bearer mdk_...`，也可使用 Web 会话。管理接口只接受 Web 会话，API Key 即使属于管理员也不能调用。
 
@@ -48,6 +48,10 @@ English: Speech uses the existing synchronous and task APIs. Download endpoints 
 当前 Chat Completions 兼容范围依据 [OpenAI 官方协议](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。不支持 tools、tool_calls、response_format、视觉消息、音频消息、多个候选、Responses API 等，未知字段返回 422。Mock 的 temperature、top_p 接受并校验但不改变确定性回复；max_tokens 与 stop 影响模拟输出，usage 为字符长度估算。
 
 `GET /v1/models` 返回当前凭据有权调用且已启用的模型，包含 capability 扩展字段。
+
+`local.llama_cpp.chat` 通过相同端点提供普通与流式文本响应，默认输出上限为 512 token，输入与输出共用 4,096 token 上下文。输入超出上下文或输出上限达到上下文大小时，返回 HTTP 400 和 `context_length_exceeded`。已经建立的 SSE 连接通过错误事件返回同一错误码。引擎保持加载。缺少引擎或权重分别返回 `llama_engine_missing` 或 `model_files_missing`。引擎启动失败返回 `llama_engine_load_failed`，其他本地生成错误使用 `llama_inference_failed`。
+
+The `local.llama_cpp.chat` adapter serves normal and streaming responses through the same endpoint. Output defaults to at most 512 tokens. Input and output share a 4,096-token context. Oversized input or an output limit that reaches the context size returns HTTP 400 with `context_length_exceeded`. If the SSE stream has already started, it sends the same code as an error event. The engine stays loaded. Missing engine or model files return `llama_engine_missing` or `model_files_missing`. Engine startup and other local generation failures use `llama_engine_load_failed` or `llama_inference_failed`.
 
 ## 媒体
 
@@ -162,8 +166,8 @@ Chat 请求新增 `max_completion_tokens`，与 max_tokens 同时提供返回 42
 
 ### CUDA devices / CUDA 设备
 
-`POST /api/v1/models` 与 `PUT /api/v1/models/{id}` 的 `device` 接受 `cpu`、`virtual:0` 和 `cuda:0` 至 `cuda:999`。CUDA 仅用于四种本地语音 Adapter，`memory_mb` 必须大于 0，设备写在顶层而非 `config`。保存配置不探测 GPU；加载时由 Worker 检查。管理端点原有管理员会话、CSRF 和 Key 限制不变。现有设备列可存储 CUDA ID，无 SQL 结构变更。
+`POST /api/v1/models` 与 `PUT /api/v1/models/{id}` 的 `device` 接受 `cpu`、`virtual:0` 和 `cuda:0` 至 `cuda:999`。CUDA 适用于声明 `supports_cuda` 的本地 Adapter，`memory_mb` 必须大于 0，设备写在模型顶层。本地文本模型要求 `concurrency=1`。Worker 在加载时检查 GPU。现有设备列可存储 CUDA ID，无 SQL 结构变更。
 
 `GET /api/v1/overview` 的 `runtime` 新增 `gpu_enabled`、可选的 `gpu_error` 和 `gpu_sampled_at`（Unix 秒）；`devices[]` 新增每设备 `simulated`。CUDA 的 `used_mb` / `free_mb` 是全设备实测值，`virtual:0` 是模拟预算。`runtime.simulated=false` 表示包含真实设备，混合列表必须按设备区分。探测失败清除真实设备旧读数，保留明确的错误代码。
 
-English: Model create/update accepts `cuda:N` (logical IDs 0–999) for local speech only, with a positive VRAM budget. Device belongs to the top-level model, never the engine config. Saving does not probe hardware; the single Worker validates CUDA on load. Overview adds `gpu_enabled`, optional `gpu_error`/`gpu_sampled_at` and a per-device `simulated` flag. Real memory metrics include other applications; virtual metrics remain simulated. No SQL schema changes. See [CUDA deployment and error codes](SPEECH.md#nvidia-gpu--cuda).
+English: Model create/update accepts `cuda:N` (logical IDs 0–999) for local adapters with `supports_cuda` and a positive VRAM budget. Set `device` on the top-level model. Local text models use `concurrency=1`. The Worker validates CUDA on load. Overview includes `gpu_enabled`, optional `gpu_error`/`gpu_sampled_at` and a per-device `simulated` flag. Real memory metrics include other applications. No SQL schema changes. See [local text deployment](ADAPTERS.md#本地文本模型--local-text-models) and [speech CUDA deployment](SPEECH.md#nvidia-gpu--cuda).
