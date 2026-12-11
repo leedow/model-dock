@@ -159,14 +159,15 @@ test("complete console: models, chat, media, tasks, keys, users, docs, language 
   await expect(page.getByRole("table")).toContainText("mock-chat");
   await page.getByRole("link", { name: "接入文档", exact: true }).click();
   await expect(page.getByText("Python SDK", { exact: true })).toBeVisible();
-  const language = page.getByRole("combobox", { name: "语言" });
+  const sidebar = page.getByRole("complementary");
+  const language = sidebar.getByRole("combobox", { name: "语言" });
   await language.focus();
   await language.press("ArrowDown");
   await page.getByText("EN", { exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "A few lines. All your models." }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await sidebar.getByRole("button", { name: "Appearance" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
@@ -174,27 +175,31 @@ test("complete console: models, chat, media, tasks, keys, users, docs, language 
     page.getByRole("heading", { name: "A few lines. All your models." }),
   ).toBeVisible();
   await page.screenshot({ path: "test-results/docs-dark.png", fullPage: true });
+  await sidebar.getByRole("button", { name: "admin", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+  await expect(page.getByLabel("Username", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
 test("mobile navigation and responsive login", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
-  await page
-    .getByRole("button")
-    .filter({ has: page.locator(".anticon-menu") })
-    .click();
-  await page.getByRole("link", { name: "在线测试", exact: true }).click();
+  const menu = page.getByRole("button", { name: "导航菜单", exact: true });
+  const drawer = page.getByRole("dialog", { name: "导航菜单" });
+  await expect(page.getByRole("combobox", { name: "语言" })).toBeHidden();
+  await menu.press("Enter");
+  await expect(drawer.getByRole("combobox", { name: "语言" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "外观" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "admin" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await drawer.getByRole("link", { name: "在线测试", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "在线测试", exact: true }),
   ).toBeVisible();
-  await expect
-    .poll(async () =>
-      page
-        .locator(".sidebar")
-        .evaluate((el) => Math.round(el.getBoundingClientRect().right)),
-    )
-    .toBeLessThanOrEqual(0);
+  await expect(drawer).toBeHidden();
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({
     path: "test-results/mobile.png",

@@ -1,5 +1,13 @@
 # 验证记录
 
+## 2026-12-11 工作台顶栏并入侧栏
+
+桌面工作台从当前页面标题开始，语言、主题和账户入口集中在侧栏底部。移动端通过「导航菜单」抽屉访问相同控件。抽屉支持用 Escape 关闭并将焦点还给菜单按钮，选中导航项后自动关闭。
+
+Ruff check/format、mypy、前端 lint、9 项 Vitest、构建、format:check 与差异检查通过。后端使用临时 SQLite/fakeredis，201 项通过、5 项跳过。Chromium Mock 回归中 14 项通过，最终调整后复验移动导航、普通用户适配器、移动深色文档和英文模型卡片共 4 项，均通过。运行中的本地 Vite 代理就绪检查通过，构建保留已有包体积提示。
+
+English: The desktop console opens directly at the page heading. Language, appearance, and account controls are grouped in the sidebar footer and are available in the mobile navigation drawer. Escape dismisses the drawer and restores focus to the menu button. Static and frontend checks passed, as did 201 backend tests using disposable SQLite and fakeredis, with five skips. Four mobile scenarios passed after the final adjustment. The local Vite health proxy returned ready. The build still reports the existing bundle size warning.
+
 ## 2026-12-11 本地文本上下文错误与引擎恢复
 
 替身引擎复现了普通请求、流式请求的上游 HTTP 400 和 SSE 错误事件。修复后，三种路径都返回 `context_length_exceeded`，后续正常请求复用原进程。另验证了空闲引擎退出后恢复为未加载状态并释放显存预留，管理员可以加载新进程。

@@ -89,22 +89,22 @@ pre {
   display: grid;
   place-items: center;
 }
-.global-controls {
-  position: fixed;
-  right: 166px;
-  top: 22px;
-  z-index: 1050;
+.appearance-controls {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 4px;
 }
-.global-controls .ant-select-selector {
+.appearance-controls .ant-select-selector {
   border: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
 }
-.global-controls .ant-select {
-  width: 66px;
+.appearance-controls .ant-select-focused .ant-select-selector {
+  outline: 2px solid var(--purple);
+  outline-offset: 2px;
+}
+.appearance-controls .ant-select {
+  width: 60px;
 }
 .app-shell {
   display: flex;
@@ -313,10 +313,27 @@ pre {
   font-size: 10px;
   color: #b59af9;
 }
-.sidebar-footer {
+.sidebar-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
   border-top: 1px solid #263044;
-  margin-top: 9px;
-  padding: 17px 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.sidebar-controls .ant-select-selection-item,
+.sidebar-controls .ant-select-arrow,
+.sidebar-controls .ant-btn {
+  color: #dfe5f0;
+}
+.sidebar-controls .ant-btn:hover,
+.profile-button:hover {
+  color: #fff;
+  background: #1c263a;
+}
+.sidebar-footer {
+  padding: 10px 8px 14px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -328,53 +345,65 @@ pre {
   flex: 1;
   min-width: 0;
 }
-.topbar {
-  height: 76px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
-  padding: 0 34px;
-  position: sticky;
-  top: 0;
-  z-index: 20;
-}
-.breadcrumbs {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.breadcrumbs strong {
-  font-weight: 500;
-  color: var(--text);
-}
-.separator {
-  color: #d7dbe5;
-}
-.topbar > .ant-space {
-  padding-right: 0;
-}
-.local-pill {
-  position: absolute;
-  right: 300px;
-  top: 29px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 10px;
-  color: #7b8698;
-}
 .profile-button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px;
   border: 0;
+  border-radius: 7px;
   background: transparent;
-  color: var(--text);
-  font-size: 11px;
+  color: #dfe5f0;
+  font-size: 12px;
+  text-align: left;
+}
+.profile-button .profile-avatar {
+  flex-shrink: 0;
+  background: #ede7ff;
+  color: #5936c5;
+}
+.profile-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-button > .anticon {
+  flex-shrink: 0;
+  font-size: 9px;
+}
+.mobile-navigation {
+  display: none;
+}
+.navigation-drawer.ant-drawer-content {
+  background: var(--sidebar);
+}
+.navigation-drawer .ant-drawer-header {
+  padding: 18px 13px 8px;
+  border-bottom: 0;
+}
+.navigation-drawer .ant-drawer-body {
+  padding: 0;
+  overflow: hidden;
+}
+.navigation-drawer .brand {
+  font-size: 20px;
+}
+.navigation-drawer .brand sup {
+  display: none;
+}
+.navigation-drawer .ant-drawer-extra .ant-btn {
+  color: #dfe5f0;
+}
+.navigation-drawer .drawer-sidebar {
+  position: static;
+  width: 100%;
+  height: 100%;
+  padding-top: 0;
+}
+.drawer-sidebar .workspace-switch {
+  margin-top: 12px;
 }
 .page-content {
   padding: 34px 34px 0;
@@ -1672,6 +1701,7 @@ pre {
   margin: 20px 0 12px;
 }
 .login {
+  position: relative;
   display: grid;
   grid-template-columns: 1.05fr 1fr;
   min-height: 100vh;
@@ -1857,11 +1887,10 @@ pre {
   align-items: center;
   gap: 8px;
 }
-.login ~ .global-controls {
-  right: 30px;
-}
-.mobile-menu {
-  display: none;
+.login-controls {
+  position: absolute;
+  inset: 22px 30px auto auto;
+  z-index: 2;
 }
 .ant-table-pagination {
   padding-right: 20px;
@@ -2050,9 +2079,6 @@ a:focus-visible {
   .metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .local-pill {
-    display: none;
-  }
   .playground-grid {
     grid-template-columns: 1fr;
   }
@@ -2076,15 +2102,6 @@ a:focus-visible {
   }
   .page-footer {
     flex-direction: column;
-  }
-  .global-controls {
-    right: 130px;
-  }
-  .topbar {
-    padding: 0 24px;
-  }
-  .profile-button > span:not(.ant-avatar) {
-    display: none;
   }
   .login {
     grid-template-columns: 0.8fr 1fr;
@@ -2121,43 +2138,21 @@ a:focus-visible {
     gap: 16px;
   }
 
-  .sidebar {
-    transform: translateX(-100%);
-    transition: transform 0.2s;
-    width: 232px;
-  }
-  .sidebar.mobile-open {
-    transform: translateX(0);
-  }
-  .sidebar-shade {
-    position: fixed;
-    inset: 0;
-    background: #0005;
-    z-index: 90;
+  .app-shell > .sidebar {
+    display: none;
   }
   .main-shell {
     margin-left: 0;
   }
-  .mobile-menu {
-    display: inline-flex;
+  .mobile-navigation {
+    display: block;
+    margin-bottom: 16px;
+  }
+  .mobile-navigation .ant-btn {
+    min-height: 44px;
   }
   .page-content {
-    padding: 25px 18px 0;
-  }
-  .topbar {
-    height: 66px;
-    padding: 0 18px;
-  }
-  .global-controls {
-    top: 18px;
-    right: 74px;
-  }
-  .breadcrumbs {
-    gap: 8px;
-    font-size: 10px;
-  }
-  .breadcrumbs > span:first-of-type {
-    display: none;
+    padding: 16px 18px 0;
   }
   .page-heading {
     flex-direction: column;
@@ -2247,8 +2242,8 @@ a:focus-visible {
     min-height: 100vh;
     padding: 85px 28px;
   }
-  .login .global-controls {
-    right: 20px;
+  .login-controls {
+    inset-inline-end: 20px;
   }
   .page-footer {
     line-height: 1.7;

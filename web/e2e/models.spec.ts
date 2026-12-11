@@ -111,15 +111,21 @@ test("model cards fit mobile and dark English layouts with long names", async ({
   }));
   expect(layout.columns).toBe(1);
   expect(layout.scroll).toBeLessThanOrEqual(layout.width);
-  await page.getByRole("button", { name: "外观", exact: true }).click();
+  await page.getByRole("button", { name: "导航菜单", exact: true }).click();
+  const navigation = page.getByRole("dialog");
+  await navigation.getByRole("button", { name: "外观", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await page
+  await navigation
     .getByRole("combobox", { name: "语言", exact: true })
     .press("ArrowDown");
   await page
     .locator(".ant-select-dropdown:visible")
     .getByText("EN", { exact: true })
     .click();
+  await navigation
+    .getByRole("button", { name: "Close navigation menu" })
+    .click();
+  await expect(navigation).toBeHidden();
   await expect(
     card.getByText("In-flight requests · 0", { exact: true }),
   ).toBeVisible();

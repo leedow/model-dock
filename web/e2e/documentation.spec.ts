@@ -133,8 +133,12 @@ test("task documentation stays usable on mobile and in dark theme", async ({
     layout.width,
   );
   await page.evaluate(() => window.scrollTo(0, 0));
-  await page.getByRole("button", { name: "外观", exact: true }).click();
+  await page.getByRole("button", { name: "导航菜单", exact: true }).click();
+  const navigation = page.getByRole("dialog", { name: "导航菜单" });
+  await navigation.getByRole("button", { name: "外观", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await navigation.getByRole("button", { name: "关闭导航菜单" }).click();
+  await expect(navigation).toBeHidden();
   await reference.scrollIntoViewIfNeeded();
   await page.screenshot({
     path: "test-results/documentation-mobile.png",

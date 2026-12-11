@@ -164,8 +164,10 @@ test("ordinary user can browse adapters on mobile without model grants", async (
   expect(
     (await (await page.request.get("/api/v1/models")).json()).data,
   ).toEqual([]);
-  await page.getByRole("button", { name: "管理", exact: true }).click();
-  await page.getByRole("link", { name: "适配器", exact: true }).click();
+  await page.getByRole("button", { name: "导航菜单", exact: true }).click();
+  const navigation = page.getByRole("dialog", { name: "导航菜单" });
+  await navigation.getByRole("link", { name: "适配器", exact: true }).click();
+  await expect(navigation).toBeHidden();
   await expect(
     page.getByRole("heading", { name: "适配器", exact: true }),
   ).toBeVisible();

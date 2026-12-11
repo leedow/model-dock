@@ -1,5 +1,5 @@
 import { ProvidersPage } from "./pages/Providers";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   BrowserRouter,
   Link,
@@ -14,11 +14,11 @@ import {
   Avatar,
   Button,
   ConfigProvider,
+  Drawer,
   Dropdown,
   Form,
   Input,
   Select,
-  Space,
   Spin,
   Tag,
   Tooltip,
@@ -32,8 +32,10 @@ import {
   AudioOutlined,
   BookOutlined,
   CloudServerOutlined,
+  CloseOutlined,
   CodeOutlined,
   DatabaseOutlined,
+  DownOutlined,
   FileOutlined,
   GlobalOutlined,
   KeyOutlined,
@@ -98,9 +100,9 @@ const navigation = [
     icon: <BookOutlined aria-hidden="true" />,
   },
 ];
-function Brand() {
+function Brand({ onClick }: { onClick?: () => void }) {
   return (
-    <Link to="/" className="brand">
+    <Link to="/" className="brand" onClick={onClick}>
       <span className="brand-mark">
         <ApiOutlined aria-hidden="true" />
       </span>
@@ -111,13 +113,58 @@ function Brand() {
     </Link>
   );
 }
-function Login() {
+function AppearanceControls({
+  dark,
+  onToggle,
+}: {
+  dark: boolean;
+  onToggle: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  return (
+    <div className="appearance-controls">
+      <Tooltip title={t("language")}>
+        <Select
+          aria-label={t("language")}
+          size="small"
+          value={i18n.language}
+          suffixIcon={<GlobalOutlined aria-hidden="true" />}
+          options={[
+            { value: "zh", label: "中文" },
+            { value: "en", label: "EN" },
+          ]}
+          onChange={(value) => {
+            localStorage.setItem("modeldock.language", value);
+            void i18n.changeLanguage(value);
+          }}
+        />
+      </Tooltip>
+      <Tooltip title={t("theme")}>
+        <Button
+          aria-label={t("theme")}
+          size="small"
+          type="text"
+          icon={
+            dark ? (
+              <SunOutlined aria-hidden="true" />
+            ) : (
+              <MoonOutlined aria-hidden="true" />
+            )
+          }
+          onClick={onToggle}
+        />
+      </Tooltip>
+    </div>
+  );
+}
+function Login({ preferences }: { preferences: ReactNode }) {
   const { t } = useTranslation();
   const { login } = useAuth();
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   return (
     <div className="login">
+      <div className="login-controls">{preferences}</div>
       <section className="login-story">
         <Brand />
         <div className="login-pitch">
@@ -201,126 +248,183 @@ function Login() {
     </div>
   );
 }
-function Shell() {
+function SidebarContent({
+  preferences,
+  onNavigate,
+}: {
+  preferences: ReactNode;
+  onNavigate?: () => void;
+}) {
   const { user, logout } = useAuth();
   const { t } = useTranslation();
-  const [mobile, setMobile] = useState(false);
+  return (
+    <>
+      <div className="workspace-switch">
+        <span className="workspace-avatar">M</span>
+        <div>
+          <strong>ModelDock</strong>
+          <span>{t("workspace")}</span>
+        </div>
+        <Tag>LOCAL</Tag>
+      </div>
+      <div className="nav-label">{t("workspace")}</div>
+      <nav aria-label={t("navigationMenu")}>
+        {navigation
+          .filter(
+            (n) =>
+              !["users", "providers"].includes(n.key) || user?.role === "admin",
+          )
+          .map((item, index) => (
+            <div key={item.key}>
+              {index === 5 && (
+                <div className="nav-label manage-label">{t("manage")}</div>
+              )}
+              <NavLink
+                to={item.path}
+                aria-label={t(item.key)}
+                end={item.path === "/"}
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  "nav-item " + (isActive ? "selected" : "")
+                }
+              >
+                {item.icon}
+                <span>{t(item.key)}</span>
+                {item.key === "playground" && (
+                  <span className="nav-new">LAB</span>
+                )}
+              </NavLink>
+            </div>
+          ))}
+      </nav>
+      <div className="sidebar-bottom">
+        <div className="sidebar-help">
+          <ThunderboltOutlined aria-hidden="true" />
+          <strong>{t("help")}</strong>
+          <p>{t("helpText")}</p>
+          <Link to="/documentation" onClick={onNavigate}>
+            {t("goDocs")} ↗
+          </Link>
+        </div>
+        <NavLink to="/settings" className="nav-item" onClick={onNavigate}>
+          <SettingOutlined aria-hidden="true" />
+          {t("settings")}
+        </NavLink>
+        <div className="sidebar-controls">
+          <Dropdown
+            trigger={["click"]}
+            placement="topLeft"
+            menu={{
+              items: [
+                {
+                  key: "settings",
+                  label: (
+                    <Link to="/settings" onClick={onNavigate}>
+                      {t("settings")}
+                    </Link>
+                  ),
+                  icon: <SettingOutlined aria-hidden="true" />,
+                },
+                {
+                  key: "logout",
+                  label: t("logout"),
+                  icon: <LogoutOutlined aria-hidden="true" />,
+                  onClick: () => void logout(),
+                },
+              ],
+            }}
+          >
+            <button
+              className="profile-button"
+              type="button"
+              aria-haspopup="menu"
+            >
+              <Avatar size={26} className="profile-avatar" aria-hidden="true">
+                {user?.username.slice(0, 1).toUpperCase()}
+              </Avatar>
+              <span className="profile-name">{user?.username}</span>
+              <DownOutlined aria-hidden="true" />
+            </button>
+          </Dropdown>
+          {preferences}
+        </div>
+        <div className="sidebar-footer">
+          <span className="green-dot" />
+          {t("build")}
+        </div>
+      </div>
+    </>
+  );
+}
+function Shell({ preferences }: { preferences: ReactNode }) {
+  const { user } = useAuth();
+  const { t } = useTranslation();
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const navigationTrigger = useRef<HTMLButtonElement>(null);
   const location = useLocation();
   useEffect(() => {
-    setMobile(false);
+    setNavigationOpen(false);
   }, [location.pathname]);
-  const current = navigation.find((n) => n.path === location.pathname);
+  useEffect(() => {
+    const viewport = window.matchMedia("(max-width: 760px)");
+    const closeOnDesktop = (event: MediaQueryListEvent) => {
+      if (!event.matches) setNavigationOpen(false);
+    };
+    viewport.addEventListener("change", closeOnDesktop);
+    return () => viewport.removeEventListener("change", closeOnDesktop);
+  }, []);
+  const closeNavigation = () => setNavigationOpen(false);
+  const dismissNavigation = () => {
+    closeNavigation();
+    requestAnimationFrame(() =>
+      navigationTrigger.current?.focus({ preventScroll: true }),
+    );
+  };
   return (
     <div className="app-shell">
-      <aside className={"sidebar " + (mobile ? "mobile-open" : "")}>
+      <aside className="sidebar" aria-label={t("navigationMenu")}>
         <Brand />
-        <div className="workspace-switch">
-          <span className="workspace-avatar">M</span>
-          <div>
-            <strong>ModelDock</strong>
-            <span>{t("workspace")}</span>
-          </div>
-          <Tag>LOCAL</Tag>
-        </div>
-        <div className="nav-label">{t("workspace")}</div>
-        <nav>
-          {navigation
-            .filter(
-              (n) =>
-                !["users", "providers"].includes(n.key) ||
-                user?.role === "admin",
-            )
-            .map((item, index) => (
-              <div key={item.key}>
-                {index === 5 && (
-                  <div className="nav-label manage-label">{t("manage")}</div>
-                )}
-                <NavLink
-                  to={item.path}
-                  aria-label={t(item.key)}
-                  end={item.path === "/"}
-                  className={({ isActive }) =>
-                    "nav-item " + (isActive ? "selected" : "")
-                  }
-                >
-                  {item.icon}
-                  <span>{t(item.key)}</span>
-                  {item.key === "playground" && (
-                    <span className="nav-new">LAB</span>
-                  )}
-                </NavLink>
-              </div>
-            ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="sidebar-help">
-            <ThunderboltOutlined aria-hidden="true" />
-            <strong>{t("help")}</strong>
-            <p>{t("helpText")}</p>
-            <Link to="/documentation">{t("goDocs")} ↗</Link>
-          </div>
-          <NavLink to="/settings" className="nav-item">
-            <SettingOutlined aria-hidden="true" />
-            {t("settings")}
-          </NavLink>
-          <div className="sidebar-footer">
-            <span className="green-dot" />
-            {t("build")}
-          </div>
-        </div>
+        <SidebarContent preferences={preferences} />
       </aside>
-      {mobile && (
-        <div className="sidebar-shade" onClick={() => setMobile(false)} />
-      )}
+      <Drawer
+        aria-label={t("navigationMenu")}
+        className="navigation-drawer"
+        placement="left"
+        width={232}
+        open={navigationOpen}
+        onClose={dismissNavigation}
+        closable={false}
+        destroyOnClose
+        title={<Brand onClick={closeNavigation} />}
+        extra={
+          <Button
+            type="text"
+            icon={<CloseOutlined aria-hidden="true" />}
+            aria-label={t("closeNavigation")}
+            onClick={dismissNavigation}
+          />
+        }
+      >
+        <div className="sidebar drawer-sidebar">
+          <SidebarContent
+            preferences={preferences}
+            onNavigate={closeNavigation}
+          />
+        </div>
+      </Drawer>
       <div className="main-shell">
-        <header className="topbar">
-          <div className="breadcrumbs">
-            <Button
-              className="mobile-menu"
-              aria-label={t("manage")}
-              type="text"
-              icon={<MenuOutlined aria-hidden="true" />}
-              onClick={() => setMobile(!mobile)}
-            />
-            <span>ModelDock</span>
-            <span className="separator">/</span>
-            <strong>{t(current?.key || "settings")}</strong>
-          </div>
-          <Space size={16}>
-            <span className="local-pill">
-              <span className="green-dot" />
-              Self-hosted
-            </span>
-            <Dropdown
-              menu={{
-                items: [
-                  {
-                    key: "settings",
-                    label: <Link to="/settings">{t("settings")}</Link>,
-                    icon: <SettingOutlined aria-hidden="true" />,
-                  },
-                  {
-                    key: "logout",
-                    label: t("logout"),
-                    icon: <LogoutOutlined aria-hidden="true" />,
-                    onClick: () => void logout(),
-                  },
-                ],
-              }}
-            >
-              <button className="profile-button">
-                <Avatar
-                  size={30}
-                  style={{ background: "#ede7ff", color: "#7047eb" }}
-                >
-                  {user?.username.slice(0, 1).toUpperCase()}
-                </Avatar>
-                <span>{user?.username}</span>
-              </button>
-            </Dropdown>
-          </Space>
-        </header>
         <main className="page-content">
+          <div className="mobile-navigation">
+            <Button
+              ref={navigationTrigger}
+              aria-expanded={navigationOpen}
+              aria-haspopup="dialog"
+              icon={<MenuOutlined aria-hidden="true" />}
+              onClick={() => setNavigationOpen(true)}
+            >
+              {t("navigationMenu")}
+            </Button>
+          </div>
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route
@@ -368,7 +472,7 @@ function Shell() {
 }
 export function App() {
   const { loading, user } = useAuth();
-  const { t, i18n } = useTranslation();
+  const { i18n } = useTranslation();
   const [appearance, setAppearance] = useState(
     localStorage.getItem("modeldock.theme") || "light",
   );
@@ -377,6 +481,12 @@ export function App() {
     document.documentElement.dataset.theme = appearance;
     localStorage.setItem("modeldock.theme", appearance);
   }, [appearance]);
+  const preferences = (
+    <AppearanceControls
+      dark={dark}
+      onToggle={() => setAppearance(dark ? "light" : "dark")}
+    />
+  );
   return (
     <ConfigProvider
       button={{ autoInsertSpace: false }}
@@ -402,47 +512,14 @@ export function App() {
       }}
     >
       <BrowserRouter>
-        <div className="global-controls">
-          <Tooltip title={t("language")}>
-            <Select
-              aria-label={t("language")}
-              size="small"
-              value={i18n.language}
-              suffixIcon={<GlobalOutlined aria-hidden="true" />}
-              options={[
-                { value: "zh", label: "中文" },
-                { value: "en", label: "EN" },
-              ]}
-              onChange={(value) => {
-                localStorage.setItem("modeldock.language", value);
-                void i18n.changeLanguage(value);
-              }}
-            />
-          </Tooltip>
-          <Tooltip title={t("theme")}>
-            <Button
-              aria-label={t("theme")}
-              size="small"
-              type="text"
-              icon={
-                dark ? (
-                  <SunOutlined aria-hidden="true" />
-                ) : (
-                  <MoonOutlined aria-hidden="true" />
-                )
-              }
-              onClick={() => setAppearance(dark ? "light" : "dark")}
-            />
-          </Tooltip>
-        </div>
         {loading ? (
           <div className="boot">
             <Spin size="large" />
           </div>
         ) : user ? (
-          <Shell />
+          <Shell preferences={preferences} />
         ) : (
-          <Login />
+          <Login preferences={preferences} />
         )}
       </BrowserRouter>
     </ConfigProvider>
