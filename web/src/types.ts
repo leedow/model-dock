@@ -3,9 +3,44 @@ export type Capability =
   | "image"
   | "tts"
   | "asr"
+  | "pronunciation"
   | "video"
   | "subtitle";
+
+export type PronunciationResult = {
+  engine: "pronunciada";
+  reference_text: string;
+  score: number | null;
+  retry_recommended: boolean;
+  audio_issues: string[];
+  words: {
+    text: string;
+    score: number;
+    sounds_score: number | null;
+    omitted: boolean;
+    syllables: {
+      text: string;
+      expected_tone: number | null;
+      heard_tone: number | null;
+      tone_score: number | null;
+    }[];
+  }[];
+};
+export interface AdapterDescriptor {
+  name: string;
+  description?: string;
+  description_en?: string;
+  capability: Capability | null;
+  implemented: boolean;
+  remote?: boolean;
+  local_speech?: boolean;
+  operations?: string[];
+  input_schema?: Record<string, unknown>;
+  config_schema?: Record<string, unknown>;
+  config_example?: Record<string, unknown>;
+}
 export interface Model {
+  description: string;
   id: string;
   name: string;
   capability: Capability;
@@ -86,12 +121,16 @@ export interface CallLog {
 export interface Runtime {
   online: boolean;
   simulated: boolean;
+  gpu_enabled?: boolean;
+  gpu_error?: string | null;
+  gpu_sampled_at?: number | null;
   worker_id?: string;
   heartbeat?: number;
   loaded?: number;
   devices: {
     id: string;
     name: string;
+    simulated?: boolean;
     total_mb: number;
     used_mb: number;
     free_mb: number;

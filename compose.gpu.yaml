@@ -1,0 +1,13 @@
+# Opt-in NVIDIA support; the API/migration services receive no GPU devices.
+# docker compose -f compose.yaml -f compose.gpu.yaml up --build -d
+services:
+  worker:
+    environment:
+      MODELDock_GPU_ENABLED: 'true'
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

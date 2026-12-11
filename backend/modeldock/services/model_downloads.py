@@ -7,7 +7,7 @@ import logging
 import re
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy import select, update
 
 from modeldock.adapters import config_example
+from modeldock.adapters.speech import PRONUNCIADA_MODEL, PRONUNCIADA_WEIGHTS
 from modeldock.entities import ModelDownload
 from modeldock.errors import DockError
 
@@ -26,10 +27,13 @@ class SpeechPreset:
     repo: str
     adapter: str
     files: tuple[str, ...]
+    capability: str = "asr"
+    config_overrides: dict[str, Any] = field(default_factory=dict)
+    file_directory: str = ""
 
     @property
     def config(self) -> dict[str, Any]:
-        return config_example(self.adapter)
+        return {**config_example(self.adapter), **self.config_overrides}
 
 
 CATALOG: dict[str, SpeechPreset] = {
@@ -56,7 +60,23 @@ CATALOG: dict[str, SpeechPreset] = {
         "hexgrad/Kokoro-82M-v1.1-zh",
         "local.kokoro.tts",
         ("kokoro-v1_1-zh.pth", "config.json", "voices/zf_001.pt"),
+        capability="tts",
     ),
+    **{
+        f"pronunciada-{precision}": SpeechPreset(
+            f"Pronunciada · {precision.upper()}",
+            f"anyspeech/{PRONUNCIADA_MODEL}",
+            "local.pronunciada.pronunciation",
+            (filename, "tokens.txt"),
+            capability="pronunciation",
+            config_overrides={
+                "precision": precision,
+                "model_path": "pronunciation/pronunciada" + ("" if precision == "int8" else f"-{precision}"),
+            },
+            file_directory=f"models/{PRONUNCIADA_MODEL}",
+        )
+        for precision, filename in PRONUNCIADA_WEIGHTS.items()
+    },
 }
 
 
@@ -173,7 +193,7 @@ class DownloadManager:
                 await asyncio.sleep(1)
 
     async def execute(self, download_id: str) -> None:
-        transfer = asyncio.create_task(self.transfer(download_id))
+        transfer = asyncio.create_task(self.transfer_with_retries(download_id))
         try:
             async with asyncio.timeout(self.settings.model_download_timeout_seconds):
                 while not transfer.done():
@@ -207,6 +227,27 @@ class DownloadManager:
                 else "download_failed"
             )
             await self.change(download_id, status="failed", error_code=code, finished_at=time.time())
+
+    async def transfer_with_retries(self, download_id: str) -> None:
+        for attempt in range(3):
+            try:
+                await self.transfer(download_id)
+                return
+            except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                if attempt == 2 or (status is not None and status != 429 and not 500 <= status < 600):
+                    raise
+                logging.getLogger("modeldock.downloads").warning(
+                    "model_download_network_retry",
+                    extra={
+                        "download_id": download_id,
+                        "attempt": attempt + 1,
+                        "http_status": status,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                await self.change(download_id, current_file=None, downloaded_bytes=0, total_bytes=0)
+                await asyncio.sleep(2**attempt)
 
     async def transfer(self, download_id: str) -> None:
         async with self.sessions() as session:
@@ -246,6 +287,8 @@ class DownloadManager:
                     *preset.files,
                     *(name for name in ("LICENSE", "LICENSE.txt", "README.md") if name in entries),
                 ]
+                if preset.file_directory:
+                    names.sort(key=lambda name: int(entries[name].get("size", 0)))
                 sizes = [int(entries[name].get("size", 0)) for name in names]
                 if any(size <= 0 for size in sizes) or sum(sizes) > limit:
                     raise DockError(
@@ -262,7 +305,8 @@ class DownloadManager:
                 last_progress = 0.0
                 hashes = {}
                 for name, expected_size in zip(names, sizes, strict=True):
-                    destination = staging / name
+                    relative_file = Path(preset.file_directory) / name if name in preset.files else Path(name)
+                    destination = staging / relative_file
                     await asyncio.to_thread(destination.parent.mkdir, parents=True, exist_ok=True)
                     await self.change(download_id, current_file=name)
                     url = f"{base}/{preset.repo}/resolve/{revision}/{quote(name, safe='/')}"
@@ -321,7 +365,7 @@ class DownloadManager:
                                 raise DockError(
                                     "Model file checksum mismatch", "download_checksum_failed", 502
                                 )
-                            hashes[name] = digest.hexdigest()
+                            hashes[relative_file.as_posix()] = digest.hexdigest()
                             break
                     else:
                         raise DockError("Too many model download redirects", "download_redirect_invalid", 502)

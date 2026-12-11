@@ -37,7 +37,7 @@ Redis 命令流有界保留；数据库 queued 扫描负责重启恢复。文本
 ## 扩展方向
 
 - 新模型：注册 Adapter，并提供能力与配置 schema。
-- 真实 GPU：替换 ResourceProvider，增加设备发现、实测用量和引擎释放验证。
+- 真实 GPU：已提供可选 CUDA ResourceProvider，独立探测子进程按逻辑设备采集实测显存；加载按设备检查空闲显存和配置预算，只回收同设备空闲模型。详见 [CUDA 部署](SPEECH.md#nvidia-gpu--cuda)。
 - 对象存储：替换 FileStorage，保留 HTTP 所有权校验，不能直接暴露公共对象 URL。
 - 多 Worker：增加任务路由、模型放置、设备租约和远端文件存储；不能直接将当前 Worker 副本数加大。
 - 远程转发：Adapter 使用有超时的 HTTP 客户端，按明确协议转换错误及流式事件；远程模型不能宣称已释放外部 GPU。

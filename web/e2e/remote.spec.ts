@@ -28,7 +28,10 @@ test("provider configuration, media operations, cancellation and retry", async (
   await page.goto("/models");
   await page.getByRole("button", { name: "添加模型", exact: true }).click();
   await page.getByLabel("名称", { exact: true }).fill("browser-provider-draft");
-  await page.getByLabel("适配器", { exact: true }).press("ArrowDown");
+  await page
+    .getByRole("dialog")
+    .getByLabel("适配器", { exact: true })
+    .press("ArrowDown");
   await page
     .getByText("openai_compatible.chat", { exact: true })
     .last()
@@ -37,8 +40,11 @@ test("provider configuration, media operations, cancellation and retry", async (
     page.getByText("配置 JSON Schema", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "搜索模型名称…" })
+    .fill("browser-provider-draft");
   await expect(
-    page.getByRole("row").filter({ hasText: "browser-provider-draft" }),
+    page.getByRole("article").filter({ hasText: "browser-provider-draft" }),
   ).toContainText("已停用");
   const base = {
     base_url: "http://provider.test",

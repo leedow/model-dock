@@ -38,6 +38,7 @@ import { useRows } from "../hooks";
 import type { Capability, Model, StoredFile, Task } from "../types";
 
 import { RemotePlayground } from "./RemotePlayground";
+import { AudioRecorder } from "../AudioRecorder";
 import { SpeechPlayground } from "./SpeechPlayground";
 
 export function PlaygroundPage() {
@@ -46,6 +47,7 @@ export function PlaygroundPage() {
   const models = useRows<Model>("/api/v1/models");
   const [cap, setCap] = useState<Capability>("chat"),
     [model, setModel] = useState("");
+  const [recording, setRecording] = useState(false);
   const [streaming, setStreaming] = useState(true);
   const [providerDefaults, setProviderDefaults] = useState(true);
   const [input, setInput] = useState(""),
@@ -64,12 +66,13 @@ export function PlaygroundPage() {
     [output, setOutput] = useState<StoredFile[]>([]),
     [transcript, setTranscript] = useState(""),
     [task, setTask] = useState<Task | null>(null);
+  const locked = busy || recording;
   const controller = useRef<AbortController | null>(null),
     bottom = useRef<HTMLDivElement>(null);
   const available =
     models.data?.data.filter((m) => m.enabled && m.capability === cap) || [];
   useEffect(() => {
-    if (busy) return;
+    if (locked) return;
     const requestedName = searchParams.get("model");
     if (requestedName) {
       const requested = models.data?.data.find(
@@ -87,7 +90,7 @@ export function PlaygroundPage() {
       models.data?.data.filter((m) => m.enabled && m.capability === cap) || [];
     if (!available.some((m) => m.name === model))
       setModel(available[0]?.name || "");
-  }, [cap, models.data?.data, model, searchParams, busy]);
+  }, [cap, models.data?.data, model, searchParams, locked]);
   useEffect(() => {
     const panel = bottom.current?.parentElement;
     if (history.length && panel)
@@ -103,7 +106,7 @@ export function PlaygroundPage() {
     setError("");
   };
   const run = async () => {
-    if (!selected || busy) return;
+    if (!selected || locked) return;
     setBusy(true);
     setError("");
     setOutput([]);
@@ -232,11 +235,19 @@ export function PlaygroundPage() {
       <QueryError error={models.error} />
       <div className="capability-tabs">
         {(
-          ["chat", "image", "tts", "asr", "video", "subtitle"] as Capability[]
+          [
+            "chat",
+            "image",
+            "tts",
+            "asr",
+            "pronunciation",
+            "video",
+            "subtitle",
+          ] as Capability[]
         ).map((value) => (
           <button
             key={value}
-            disabled={busy}
+            disabled={locked}
             onClick={() => {
               setSearchParams({});
               setCap(value);
@@ -256,14 +267,17 @@ export function PlaygroundPage() {
         "local.sensevoice.asr",
         "local.paraformer.asr",
         "local.faster_whisper.asr",
+        "local.pronunciada.pronunciation",
         "local.kokoro.tts",
         "zipvoice.tts",
+        "cosyvoice.tts",
         "edge.tts",
       ].includes(selected.adapter) ? (
         <SpeechPlayground
           key={selected.id}
           model={selected}
           models={available}
+          onRecordingChange={setRecording}
           onModelChange={(name) => {
             setSearchParams({});
             setModel(name);
@@ -299,7 +313,7 @@ export function PlaygroundPage() {
               style={{ width: "100%" }}
               value={model || undefined}
               placeholder={t("selectModel")}
-              disabled={busy}
+              disabled={locked}
               onChange={(value) => {
                 setSearchParams({});
                 setModel(value);
@@ -335,7 +349,7 @@ export function PlaygroundPage() {
                     aria-label={t("streamingOutput")}
                     checked={streaming}
                     onChange={setStreaming}
-                    disabled={busy}
+                    disabled={locked}
                   />
                 </div>
                 <div className="mode-switch">
@@ -344,7 +358,7 @@ export function PlaygroundPage() {
                     aria-label={t("providerSamplingDefaults")}
                     checked={providerDefaults}
                     onChange={setProviderDefaults}
-                    disabled={busy}
+                    disabled={locked}
                   />
                 </div>
                 <label className="field-label">
@@ -357,7 +371,7 @@ export function PlaygroundPage() {
                   max={2}
                   step={0.1}
                   onChange={setTemperature}
-                  disabled={busy || providerDefaults}
+                  disabled={locked || providerDefaults}
                 />
                 <label className="field-label">{t("maxTokens")}</label>
                 <InputNumber
@@ -366,7 +380,7 @@ export function PlaygroundPage() {
                   min={1}
                   max={8192}
                   onChange={(value) => setMaxTokens(value || 256)}
-                  disabled={busy}
+                  disabled={locked}
                 />
               </>
             ) : (
@@ -376,7 +390,7 @@ export function PlaygroundPage() {
                   <Switch
                     checked={asynchronous}
                     onChange={setAsynchronous}
-                    disabled={busy}
+                    disabled={locked}
                   />
                 </div>
                 {cap === "image" && (
@@ -386,7 +400,7 @@ export function PlaygroundPage() {
                       value={size}
                       style={{ width: "100%" }}
                       onChange={setSize}
-                      disabled={busy}
+                      disabled={locked}
                       options={["256x256", "512x512", "1024x1024"].map(
                         (value) => ({ value, label: value }),
                       )}
@@ -400,7 +414,7 @@ export function PlaygroundPage() {
                       value={voice}
                       onChange={setVoice}
                       style={{ width: "100%" }}
-                      disabled={busy}
+                      disabled={locked}
                       options={["alloy", "echo", "nova"].map((value) => ({
                         value,
                         label: value,
@@ -416,7 +430,7 @@ export function PlaygroundPage() {
                       max={4}
                       step={0.25}
                       onChange={setSpeed}
-                      disabled={busy}
+                      disabled={locked}
                     />
                     <Alert
                       type="info"
@@ -448,7 +462,7 @@ export function PlaygroundPage() {
                 type="text"
                 icon={<ClearOutlined aria-hidden="true" />}
                 onClick={reset}
-                disabled={busy}
+                disabled={locked}
               >
                 {t("clear")}
               </Button>
@@ -506,7 +520,7 @@ export function PlaygroundPage() {
                   ))}
                 </div>
               ) : transcript ? (
-                <div className="transcript">
+                <div className="transcript" aria-live="polite">
                   <Tag color="purple">MOCK ASR</Tag>
                   <p>{transcript}</p>
                 </div>
@@ -539,22 +553,40 @@ export function PlaygroundPage() {
                 />
               )}
               {cap === "asr" ? (
-                <Upload.Dragger
-                  accept=".wav,audio/wav"
-                  maxCount={1}
-                  disabled={busy}
-                  beforeUpload={(value) => {
-                    setFile(value);
-                    return false;
-                  }}
-                  onRemove={() => setFile(null)}
-                >
-                  <InboxOutlined
-                    aria-hidden="true"
-                    style={{ fontSize: 28, color: "#8663f5" }}
+                <>
+                  <AudioRecorder
+                    key={model}
+                    model={model}
+                    file={file}
+                    disabled={busy || !selected}
+                    onFile={setFile}
+                    onTranscript={(text) => {
+                      setTranscript(text);
+                      setTask(null);
+                      setError("");
+                    }}
+                    onActiveChange={setRecording}
                   />
-                  <p>{t("uploadHint")}</p>
-                </Upload.Dragger>
+                  <Upload.Dragger
+                    accept=".wav,audio/wav"
+                    maxCount={1}
+                    disabled={locked}
+                    fileList={
+                      file ? [{ uid: "asr-input", name: file.name }] : []
+                    }
+                    beforeUpload={(value) => {
+                      setFile(value);
+                      return false;
+                    }}
+                    onRemove={() => setFile(null)}
+                  >
+                    <InboxOutlined
+                      aria-hidden="true"
+                      style={{ fontSize: 28, color: "#8663f5" }}
+                    />
+                    <p>{t("uploadHint")}</p>
+                  </Upload.Dragger>
+                </>
               ) : (
                 <Input.TextArea
                   aria-label={t("prompt")}
@@ -568,7 +600,7 @@ export function PlaygroundPage() {
                         : "promptPlaceholder",
                   )}
                   autoSize={{ minRows: 2, maxRows: 6 }}
-                  disabled={busy}
+                  disabled={locked}
                   onKeyDown={(e) => {
                     if (
                       e.key === "Enter" &&
@@ -601,7 +633,9 @@ export function PlaygroundPage() {
                     icon={<ArrowUpOutlined aria-hidden="true" />}
                     loading={busy}
                     disabled={
-                      !selected || (cap === "asr" ? !file : !input.trim())
+                      locked ||
+                      !selected ||
+                      (cap === "asr" ? !file : !input.trim())
                     }
                     onClick={() => void run()}
                   >

@@ -11,16 +11,19 @@ import {
   Input,
   InputNumber,
   Modal,
+  Pagination,
   Popconfirm,
   Select,
   Space,
   Switch,
-  Table,
+  Skeleton,
+  Tabs,
   Tag,
   Tooltip,
 } from "antd";
 import {
   EditOutlined,
+  EllipsisOutlined,
   PlusOutlined,
   PoweroffOutlined,
   ReloadOutlined,
@@ -28,10 +31,36 @@ import {
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { api, formatDate, json } from "../api";
-import { CapabilityIcon, PageHeading, QueryError, Status } from "../components";
+import {
+  Blank,
+  CapabilityIcon,
+  PageHeading,
+  QueryError,
+  Status,
+} from "../components";
 import { useAction, useAuth, useRows } from "../hooks";
-import type { Model, ProviderConnection } from "../types";
+import type { Model, Overview, ProviderConnection } from "../types";
 import { ModelDownloads } from "./ModelDownloads";
+
+const pronunciationPrecisions = ["int8", "fp16", "fp32"] as const;
+const pronunciationPaths = {
+  int8: "pronunciation/pronunciada",
+  fp16: "pronunciation/pronunciada-fp16",
+  fp32: "pronunciation/pronunciada-fp32",
+};
+
+function parseAdapterConfig(
+  value: string | undefined,
+): Record<string, unknown> | null {
+  try {
+    const config: unknown = JSON.parse(value || "");
+    return config && typeof config === "object" && !Array.isArray(config)
+      ? (config as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export function ModelsPage() {
   const { t } = useTranslation();
@@ -50,18 +79,45 @@ export function ModelsPage() {
     implemented: boolean;
     remote: boolean;
     local_speech: boolean;
+    supports_cuda?: boolean;
     config_schema: Record<string, unknown>;
     config_example: Record<string, unknown>;
   }>("/api/v1/adapters", {}, 0);
   const [search, setSearch] = useState(""),
-    [capability, setCapability] = useState(""),
+    [capability, setCapability] = useState("all"),
+    [page, setPage] = useState(1),
     [open, setOpen] = useState(false),
     [editing, setEditing] = useState<Model | null>(null),
     [detail, setDetail] = useState<Model | null>(null);
   const [form] = Form.useForm();
+  const overview = useQuery<Overview>({
+    queryKey: ["overview"],
+    queryFn: () => api("/api/v1/overview"),
+    enabled: open,
+    refetchInterval: open ? 5000 : false,
+  });
   const selectedConnection = Form.useWatch("provider_connection_id", form);
   const selectedCap = Form.useWatch("capability", form) || "chat";
   const selectedAdapter = Form.useWatch("adapter", form) || "mock.chat";
+  const configText = Form.useWatch("config", form) as string | undefined;
+  const pronunciation = selectedAdapter === "local.pronunciada.pronunciation";
+  const pronunciationConfig = pronunciation
+    ? parseAdapterConfig(configText)
+    : null;
+  const selectedDevice = Form.useWatch("device", form) || "cpu";
+  const descriptor = adapters.data?.data.find(
+    (a) => a.name === selectedAdapter,
+  );
+  const supportsCuda = descriptor?.supports_cuda ?? descriptor?.local_speech;
+  const cudaDevices = Array.from(
+    new Set([
+      "cuda:0",
+      ...(overview.data?.runtime.devices
+        .filter((d) => d.id.startsWith("cuda:"))
+        .map((d) => d.id) || []),
+      ...(String(selectedDevice).startsWith("cuda:") ? [selectedDevice] : []),
+    ]),
+  );
   const [formError, setFormError] = useState("");
   const showForm = (model: Model | null) => {
     setEditing(model);
@@ -77,6 +133,7 @@ export function ModelsPage() {
           }
         : {
             name: "",
+            description: "",
             provider_connection_id: null,
             token_parameter: "auto",
             capability: "chat",
@@ -135,9 +192,22 @@ export function ModelsPage() {
   );
   const rows = query.data?.data.filter(
     (m) =>
-      (!search || m.name.toLowerCase().includes(search.toLowerCase())) &&
-      (!capability || m.capability === capability),
+      m.name.toLowerCase().includes(search.trim().toLowerCase()) &&
+      (capability === "all" || m.capability === capability),
   );
+  const currentPage = Math.min(
+    page,
+    Math.max(1, Math.ceil((rows?.length ?? 0) / 12)),
+  );
+  const modelSource = (model: Model) => {
+    if (model.adapter.startsWith("mock.")) return "modelSource_mock";
+    if (model.adapter === "template.local") return "modelSource_local";
+    if (model.provider_connection_id || model.adapter === "template.remote")
+      return "modelSource_remote";
+    const adapter = adapters.data?.data.find((a) => a.name === model.adapter);
+    if (!adapter) return "modelSource_unknown";
+    return adapter.remote ? "modelSource_remote" : "modelSource_local";
+  };
   return (
     <>
       <PageHeading
@@ -159,161 +229,254 @@ export function ModelsPage() {
         }
       />
       <QueryError error={query.error} />
-      <Card className="table-card">
-        <div className="table-toolbar">
-          <Space wrap>
-            <Input
-              allowClear
-              prefix={<SearchOutlined aria-hidden="true" />}
-              placeholder={t("search")}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              style={{ width: 250 }}
-            />
-            <Select
-              value={capability}
-              style={{ width: 150 }}
-              onChange={setCapability}
-              options={[
-                { value: "", label: t("all") },
-                ...["chat", "image", "tts", "asr", "video", "subtitle"].map(
-                  (value) => ({
-                    value,
-                    label: t(value),
-                  }),
-                ),
-              ]}
-            />
-          </Space>
-          <Button
-            type="text"
-            icon={<ReloadOutlined aria-hidden="true" />}
-            onClick={() => void query.refetch()}
-          >
-            {t("refresh")}
-          </Button>
-        </div>
-        <Table
-          rowKey="id"
-          dataSource={rows}
-          loading={query.isLoading}
-          scroll={{ x: 1000 }}
-          columns={[
-            {
-              title: t("model"),
-              render: (_, m: Model) => (
-                <div className="model-cell">
-                  <CapabilityIcon capability={m.capability} />
-                  <div>
-                    <a onClick={() => setDetail(m)}>
-                      <strong>{m.name}</strong>
-                    </a>
-                    <span>{m.adapter}</span>
-                  </div>
-                </div>
-              ),
-            },
-            {
-              title: t("capability"),
-              dataIndex: "capability",
-              render: (value) => <Tag bordered={false}>{t(value)}</Tag>,
-            },
-            {
-              title: t("state"),
-              render: (_, m: Model) => (
-                <Space direction="vertical" size={4}>
-                  <Status value={m.state} />
-                  <span className="muted small">
-                    {t(m.enabled ? "enabled" : "disabled")} · {m.active}{" "}
-                    {t("activeRequests")}
-                  </span>
-                </Space>
-              ),
-            },
-            {
-              title: t("device"),
-              render: (_, m: Model) => (
-                <div>
-                  <code>{m.device}</code>
-                  <div className="muted small">
-                    {(m.memory_mb / 1024).toFixed(1)} GB
-                  </div>
-                </div>
-              ),
-            },
-            {
-              title: t("idle"),
-              dataIndex: "idle_seconds",
-              render: (value) => value + " s",
-            },
-            {
-              title: t("actions"),
-              render: (_, m: Model) =>
-                admin ? (
-                  <Space size={4}>
-                    <Tooltip
-                      title={m.state !== "unloaded" ? t("busyEdit") : t("edit")}
-                    >
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<EditOutlined aria-hidden="true" />}
-                        aria-label={t("edit")}
-                        disabled={m.state !== "unloaded"}
-                        onClick={() => showForm(m)}
-                      />
-                    </Tooltip>
-                    <Button
-                      size="small"
-                      type="text"
-                      loading={action.isPending}
-                      disabled={
-                        !m.enabled ||
-                        m.active > 0 ||
-                        ["loading", "unloading"].includes(m.state)
-                      }
-                      onClick={() =>
-                        action.mutate({
-                          id: m.id,
-                          action: m.state === "ready" ? "unload" : "load",
-                        })
-                      }
-                    >
-                      {t(m.state === "ready" ? "unload" : "load")}
-                    </Button>
-                    <Popconfirm
-                      title={t("confirmAction")}
-                      onConfirm={() =>
-                        action.mutate({
-                          id: m.id,
-                          action: m.enabled ? "disable" : "enable",
-                        })
-                      }
-                    >
-                      <Button
-                        size="small"
-                        type="text"
-                        danger={m.enabled}
-                        icon={<PoweroffOutlined aria-hidden="true" />}
-                      >
-                        {t(m.enabled ? "disable" : "enable")}
-                      </Button>
-                    </Popconfirm>
-                  </Space>
-                ) : (
-                  <Button type="link" onClick={() => setDetail(m)}>
-                    {t("details")}
+      <QueryError error={adapters.error} />
+      <Tabs
+        className="models-tabs"
+        activeKey={capability}
+        locale={{ dropdownAriaLabel: t("modelMoreTypes") }}
+        more={{
+          trigger: "click",
+          icon: <EllipsisOutlined aria-label={t("modelMoreTypes")} />,
+        }}
+        destroyInactiveTabPane
+        onChange={(value) => {
+          setCapability(value);
+          setPage(1);
+        }}
+        items={[
+          "all",
+          "chat",
+          "image",
+          "tts",
+          "asr",
+          "pronunciation",
+          "video",
+          "subtitle",
+        ].map((value) => ({
+          key: value,
+          label: (
+            <span className="model-tab-label">
+              {t(value)}
+              <span className="model-tab-count">
+                {query.data?.data.filter(
+                  (m) => value === "all" || m.capability === value,
+                ).length ?? 0}
+              </span>
+            </span>
+          ),
+          children: (
+            <>
+              <div className="models-toolbar">
+                <span className="muted" role="status">
+                  {t("modelsResultCount", { count: rows?.length ?? 0 })}
+                </span>
+                <div className="models-search">
+                  <Input
+                    allowClear
+                    aria-label={t("search")}
+                    prefix={<SearchOutlined aria-hidden="true" />}
+                    placeholder={t("search")}
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setPage(1);
+                    }}
+                  />
+                  <Button
+                    icon={<ReloadOutlined aria-hidden="true" />}
+                    aria-label={t("refresh")}
+                    loading={query.isFetching && !query.isLoading}
+                    onClick={() => void query.refetch()}
+                  >
+                    {t("refresh")}
                   </Button>
-                ),
-            },
-          ]}
-        />
-      </Card>
+                </div>
+              </div>
+              {query.isLoading ? (
+                <div className="models-grid" aria-busy="true">
+                  {[0, 1, 2].map((key) => (
+                    <Card key={key} className="model-card">
+                      <Skeleton active avatar paragraph={{ rows: 4 }} />
+                    </Card>
+                  ))}
+                </div>
+              ) : rows?.length ? (
+                <>
+                  <div className="models-grid">
+                    {rows
+                      .slice((currentPage - 1) * 12, currentPage * 12)
+                      .map((m) => {
+                        const source = modelSource(m);
+                        return (
+                          <article key={m.id} aria-label={m.name}>
+                            <Card className="model-card">
+                              <div className="model-card-heading">
+                                <CapabilityIcon capability={m.capability} />
+                                <div className="model-card-title">
+                                  <h2>
+                                    <button
+                                      title={m.name}
+                                      onClick={() => setDetail(m)}
+                                    >
+                                      {m.name}
+                                    </button>
+                                  </h2>
+                                  <span className="model-card-adapter">
+                                    {m.adapter}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="model-card-tags">
+                                <Tag bordered={false}>{t(m.capability)}</Tag>
+                                {m.adapter ===
+                                  "local.pronunciada.pronunciation" && (
+                                  <Tag bordered={false}>
+                                    {String(
+                                      m.config.precision ?? "int8",
+                                    ).toUpperCase()}
+                                  </Tag>
+                                )}
+                                <Tag
+                                  bordered={false}
+                                  color={
+                                    source === "modelSource_remote"
+                                      ? "blue"
+                                      : source === "modelSource_local"
+                                        ? "green"
+                                        : undefined
+                                  }
+                                >
+                                  {t(source)}
+                                </Tag>
+                              </div>
+                              <div className="model-card-state">
+                                <Status value={m.state} />
+                                <span className="muted">
+                                  {t(m.enabled ? "enabled" : "disabled")}
+                                </span>
+                              </div>
+                              <p className="model-card-description">
+                                {m.description || t("modelDescriptionEmpty")}
+                              </p>
+                              <span className="model-card-requests muted">
+                                {t("activeRequests")} · {m.active}
+                              </span>
+                              <div className="model-card-actions">
+                                <Button
+                                  type="text"
+                                  onClick={() => setDetail(m)}
+                                >
+                                  {t("details")}
+                                </Button>
+                                {admin && (
+                                  <Space size={4}>
+                                    <Tooltip
+                                      title={
+                                        m.state !== "unloaded"
+                                          ? t("busyEdit")
+                                          : t("editModel")
+                                      }
+                                    >
+                                      <Button
+                                        type="text"
+                                        icon={
+                                          <EditOutlined aria-hidden="true" />
+                                        }
+                                        aria-label={t("editModel")}
+                                        disabled={m.state !== "unloaded"}
+                                        onClick={() => showForm(m)}
+                                      />
+                                    </Tooltip>
+                                    <Button
+                                      aria-label={t(
+                                        m.state === "ready" ? "unload" : "load",
+                                      )}
+                                      loading={
+                                        action.isPending &&
+                                        action.variables?.id === m.id
+                                      }
+                                      disabled={
+                                        !m.enabled ||
+                                        m.active > 0 ||
+                                        ["loading", "unloading"].includes(
+                                          m.state,
+                                        )
+                                      }
+                                      onClick={() =>
+                                        action.mutate({
+                                          id: m.id,
+                                          action:
+                                            m.state === "ready"
+                                              ? "unload"
+                                              : "load",
+                                        })
+                                      }
+                                    >
+                                      {t(
+                                        m.state === "ready" ? "unload" : "load",
+                                      )}
+                                    </Button>
+                                    <Tooltip
+                                      title={t(
+                                        m.enabled ? "disable" : "enable",
+                                      )}
+                                    >
+                                      <Popconfirm
+                                        title={t("confirmAction")}
+                                        onConfirm={() =>
+                                          action.mutate({
+                                            id: m.id,
+                                            action: m.enabled
+                                              ? "disable"
+                                              : "enable",
+                                          })
+                                        }
+                                      >
+                                        <Button
+                                          type="text"
+                                          danger={m.enabled}
+                                          icon={
+                                            <PoweroffOutlined aria-hidden="true" />
+                                          }
+                                          aria-label={t(
+                                            m.enabled ? "disable" : "enable",
+                                          )}
+                                        />
+                                      </Popconfirm>
+                                    </Tooltip>
+                                  </Space>
+                                )}
+                              </div>
+                            </Card>
+                          </article>
+                        );
+                      })}
+                  </div>
+                  <Pagination
+                    className="models-pagination"
+                    current={currentPage}
+                    pageSize={12}
+                    total={rows.length}
+                    hideOnSinglePage
+                    showSizeChanger={false}
+                    onChange={setPage}
+                  />
+                </>
+              ) : !query.error ? (
+                <Card className="models-empty">
+                  <Blank text={t("modelsEmpty")} />
+                </Card>
+              ) : null}
+            </>
+          ),
+        }))}
+      />
       <Drawer
         open={open}
         onClose={() => setOpen(false)}
         width={600}
-        title={t(editing ? "edit" : "newModel")}
+        title={t(editing ? "editModel" : "newModel")}
+        aria-label={t(editing ? "editModel" : "newModel")}
         destroyOnClose
         extra={
           <Button
@@ -352,6 +515,14 @@ export function ModelsPage() {
             extra={t("modelNameHint")}
           >
             <Input />
+          </Form.Item>
+          <Form.Item name="description" label={t("modelDescription")}>
+            <Input.TextArea
+              rows={3}
+              maxLength={1000}
+              showCount
+              placeholder={t("modelDescriptionPlaceholder")}
+            />
           </Form.Item>
           {selectedCap === "chat" && (
             <>
@@ -437,7 +608,10 @@ export function ModelsPage() {
                       ? "comfyui.video"
                       : value === "subtitle"
                         ? "whisperx.subtitle"
-                        : "mock." + value;
+                        : value === "pronunciation"
+                          ? "local.pronunciada.pronunciation"
+                          : "mock." + value;
+                  const cpuOnly = value === "pronunciation";
                   const descriptor = adapters.data?.data.find(
                     (a) => a.name === name,
                   );
@@ -449,9 +623,9 @@ export function ModelsPage() {
                       null,
                       2,
                     ),
-                    enabled: !descriptor?.remote,
-                    device: descriptor?.remote ? "cpu" : "virtual:0",
-                    memory_mb: descriptor?.remote ? 0 : 1024,
+                    enabled: !descriptor?.remote && !cpuOnly,
+                    device: descriptor?.remote || cpuOnly ? "cpu" : "virtual:0",
+                    memory_mb: descriptor?.remote || cpuOnly ? 0 : 1024,
                   });
                 }}
                 options={[
@@ -459,6 +633,7 @@ export function ModelsPage() {
                   "image",
                   "tts",
                   "asr",
+                  "pronunciation",
                   "video",
                   "subtitle",
                 ].map((value) => ({
@@ -478,6 +653,7 @@ export function ModelsPage() {
                   const descriptor = adapters.data?.data.find(
                     (a) => a.name === value,
                   );
+                  const cpuOnly = value === "local.pronunciada.pronunciation";
                   form.setFieldsValue({
                     config: JSON.stringify(
                       descriptor?.config_example || {},
@@ -486,11 +662,13 @@ export function ModelsPage() {
                     ),
                     enabled: false,
                     device:
-                      descriptor?.remote || descriptor?.local_speech
+                      descriptor?.remote || descriptor?.local_speech || cpuOnly
                         ? "cpu"
                         : "virtual:0",
                     memory_mb:
-                      descriptor?.remote || descriptor?.local_speech ? 0 : 1024,
+                      descriptor?.remote || descriptor?.local_speech || cpuOnly
+                        ? 0
+                        : 1024,
                   });
                 }}
                 options={adapters.data?.data
@@ -515,9 +693,34 @@ export function ModelsPage() {
           <div className="form-grid">
             <Form.Item name="device" label={t("device")}>
               <Select
+                onChange={(value) => {
+                  if (supportsCuda) {
+                    form.setFieldValue(
+                      "memory_mb",
+                      value === "cpu"
+                        ? 0
+                        : Math.max(2048, form.getFieldValue("memory_mb") || 0),
+                    );
+                  }
+                }}
                 options={[
-                  { value: "virtual:0", label: "virtual:0 · " + t("mock") },
+                  ...(!descriptor?.local_speech &&
+                  !descriptor?.remote &&
+                  !pronunciation
+                    ? [
+                        {
+                          value: "virtual:0",
+                          label: "virtual:0 · " + t("mock"),
+                        },
+                      ]
+                    : []),
                   { value: "cpu", label: "CPU" },
+                  ...(supportsCuda
+                    ? cudaDevices.map((value) => ({
+                        value,
+                        label: value + " · NVIDIA GPU",
+                      }))
+                    : []),
                 ]}
               />
             </Form.Item>
@@ -541,6 +744,52 @@ export function ModelsPage() {
               <Switch disabled={selectedAdapter.startsWith("template.")} />
             </Form.Item>
           </div>
+          {supportsCuda && (
+            <Alert type="info" showIcon message={t("gpuConfigHint")} />
+          )}
+          {pronunciation && (
+            <Form.Item label={t("pronunciationPrecision")}>
+              <Select
+                aria-label={t("pronunciationPrecision")}
+                disabled={!pronunciationConfig}
+                value={
+                  pronunciationPrecisions.find(
+                    (precision) => precision === pronunciationConfig?.precision,
+                  ) ?? "int8"
+                }
+                options={pronunciationPrecisions.map((value) => ({
+                  value,
+                  label: value.toUpperCase(),
+                }))}
+                onChange={(
+                  precision: (typeof pronunciationPrecisions)[number],
+                ) => {
+                  if (!pronunciationConfig) return;
+                  const currentPath = pronunciationConfig.model_path;
+                  const modelPath =
+                    !currentPath ||
+                    Object.values(pronunciationPaths).includes(
+                      String(currentPath),
+                    )
+                      ? pronunciationPaths[precision]
+                      : currentPath;
+                  form.setFieldValue(
+                    "config",
+                    JSON.stringify(
+                      {
+                        ...pronunciationConfig,
+                        precision,
+                        model_path: modelPath,
+                      },
+                      null,
+                      2,
+                    ),
+                  );
+                }}
+              />
+              <p className="muted">{t("pronunciationPrecisionHint")}</p>
+            </Form.Item>
+          )}
           <Form.Item
             name="config"
             hidden={!!selectedConnection}
@@ -577,6 +826,11 @@ export function ModelsPage() {
         {detail && (
           <div className="detail-list">
             {[
+              [
+                "modelDescription",
+                detail.description || t("modelDescriptionEmpty"),
+              ],
+              ["modelSource", t(modelSource(detail))],
               ["adapter", detail.adapter],
               ["state", t(detail.state)],
               ["device", detail.device],

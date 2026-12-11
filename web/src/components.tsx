@@ -20,6 +20,7 @@ export const capIcons = {
   image: <FileImageOutlined aria-hidden="true" />,
   tts: <SoundOutlined aria-hidden="true" />,
   asr: <AudioOutlined aria-hidden="true" />,
+  pronunciation: <AudioOutlined aria-hidden="true" />,
 };
 export function CapabilityIcon({ capability }: { capability: Capability }) {
   return (

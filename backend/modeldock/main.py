@@ -14,14 +14,22 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from starlette.exceptions import HTTPException
 
-from modeldock.api import inference, management, model_downloads, providers
+from modeldock.api import documentation, inference, management, model_downloads, providers
 from modeldock.config import get_settings
 from modeldock.db import Session
 from modeldock.entities import CallLog, uid
 from modeldock.errors import DockError
 from modeldock.infrastructure.runtime import RedisRuntimeClient
 from modeldock.infrastructure.storage import LocalFileStorage
-from modeldock.schemas import ErrorResponse
+from modeldock.schemas import (
+    ASRParams,
+    ErrorResponse,
+    ImageTaskParams,
+    PronunciationParams,
+    SpeechInput,
+    SubtitleParams,
+    VideoParams,
+)
 from modeldock.security import Principal
 
 logger = logging.getLogger("modeldock.api")
@@ -47,7 +55,7 @@ def create_app(settings: Any = None, sessions: Any = None, redis: Any = None) ->
         version="0.1.0",
         docs_url=None,
         redoc_url=None,
-        description="Local multimodal gateway with explicit Mock and optional provider adapters. GPU metrics are simulated.",
+        description="Local multimodal gateway with explicit Mock, optional NVIDIA CUDA speech and provider adapters. Virtual GPU metrics are simulated.",
         lifespan=lifespan,
         responses={
             code: {"model": ErrorResponse} for code in [400, 401, 403, 404, 409, 413, 422, 429, 503, 504]
@@ -172,6 +180,7 @@ def create_app(settings: Any = None, sessions: Any = None, redis: Any = None) ->
     app.include_router(providers.router)
     app.include_router(model_downloads.router)
     app.include_router(inference.router)
+    app.include_router(documentation.router)
 
     @app.get("/health/live", tags=["Health"])
     async def live():
@@ -212,6 +221,29 @@ def create_app(settings: Any = None, sessions: Any = None, redis: Any = None) ->
         if app.openapi_schema:
             return app.openapi_schema
         schema = schema_generator()
+        # Task parameters are validated by capability in the route. Publish the same
+        # models here so Swagger and the console can describe the nested contract.
+        definitions = schema["components"]["schemas"]
+        parameter_refs = []
+        for capability, parameter_model in (
+            ("image", ImageTaskParams),
+            ("tts", SpeechInput),
+            ("asr", ASRParams),
+            ("pronunciation", PronunciationParams),
+            ("video", VideoParams),
+            ("subtitle", SubtitleParams),
+        ):
+            name = f"{capability.title()}TaskParameters"
+            parameters = parameter_model.model_json_schema()
+            parameters["properties"].pop("model", None)
+            parameters["required"] = [p for p in parameters.get("required", []) if p != "model"]
+            parameters["title"] = capability
+            definitions[name] = parameters
+            parameter_refs.append({"$ref": f"#/components/schemas/{name}"})
+        definitions["TaskInput"]["properties"]["parameters"].update(
+            anyOf=parameter_refs,
+            description="Select the parameter schema matching capability. / 选择与 capability 一致的参数结构。",
+        )
         schema.setdefault("components", {}).setdefault("securitySchemes", {})["APIKeyBearer"] = {
             "type": "http",
             "scheme": "bearer",
@@ -230,7 +262,7 @@ def create_app(settings: Any = None, sessions: Any = None, redis: Any = None) ->
     # Static SPA fallback must never swallow an unknown API endpoint.
     @app.get("/{path:path}", include_in_schema=False)
     async def frontend(path: str):
-        if path.startswith(("api/", "v1/", "health/")):
+        if path == "ai-docs" or path.startswith(("api/", "v1/", "health/", "ai-docs/")):
             raise DockError("Endpoint not found", "not_found", 404)
         root = settings.static_dir.resolve()
         target = (root / path).resolve()

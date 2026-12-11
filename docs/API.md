@@ -1,8 +1,21 @@
 # API 合约
 
+AI 文档入口：`/llms.txt`（索引）、`/llms-full.txt`（完整资料）、`/ai-docs/openapi.json`（当前业务接口 Schema）。原始文档 `/ai-docs/*.md` 可匿名读取，不执行推理或读取用户数据；业务端点仍需鉴权。接入 AI 的说明见 [AI 接入说明](AI_INTEGRATION.md)。
+
+AI entry points: `/llms.txt` (index), `/llms-full.txt` (full context), and `/ai-docs/openapi.json` (deployed business schema). Allowlisted `/ai-docs/*.md` documents are public; they neither execute inference nor read user data. Business calls still require authentication. See the [agent handoff](AI_INTEGRATION.md).
+
+## 从哪里开始 / Start here
+
+先阅读 [业务系统对接指南](INTEGRATION.md)：按模型准备、创建 Key、查询模型、上传输入、选择同步/异步、取结果的顺序接入；指南逐个解释全部业务接口的用途与下一步操作，附可执行上传/异步识别示例。下文提供字段及协议细节。
+
+Read the [application integration guide](INTEGRATION.md) for preparation, keys, discovery, inputs, sync/async selection and result consumption. It explains the purpose and next step for every business endpoint and includes a runnable upload/transcription example. This page provides field and protocol details.
+
+
 ## 本地语音与主模型下载
 
-语音协议继续使用 `/v1/audio/transcriptions`、`/v1/audio/speech` 和 `/v1/tasks`。新增 Adapter 为 `local.sensevoice.asr`、`local.paraformer.asr`、`local.faster_whisper.asr`、`local.kokoro.tts`、`zipvoice.tts`、`edge.tts`，配置示例由 `/api/v1/adapters` 返回。`local_speech=true` 表示当前须配置 `device=cpu` 的本地语音引擎。PCM WAV 输入、格式/音色限制和安装见 [语音指南](SPEECH.md)。真实语音返回 `mock=false`，不使用 Mock 标签。
+语音协议继续使用 `/v1/audio/transcriptions`、`/v1/audio/speech` 和 `/v1/tasks`。配置示例由 `/api/v1/adapters` 返回。`local_speech=true` 表示本地语音引擎，`supports_cuda=true` 的适配器还可配置 `cuda:N`。CUDA 需正数 `memory_mb` 且 Worker 显式启用 GPU。PCM WAV、格式、音色和安装见 [语音指南](SPEECH.md)。真实语音返回 `mock=false`。
+
+Speech uses `/v1/audio/transcriptions`, `/v1/audio/speech` and `/v1/tasks`. `/api/v1/adapters` exposes configuration examples. `local_speech=true` identifies a local speech engine. `supports_cuda=true` identifies adapters that can also use `cuda:N` with a positive `memory_mb` and GPU enabled in the Worker. See the [speech guide](SPEECH.md) for inputs, formats, voices and installation. Real speech results have `mock=false`.
 
 以下接口只允许管理员 Web 会话，写操作要求 CSRF，API Key 无权调用：
 
@@ -50,28 +63,15 @@ English: Speech uses the existing synchronous and task APIs. Download endpoints 
 
 ## 异步任务
 
-```json
-{
-  "model":"mock-image",
-  "capability":"image",
-  "parameters":{"prompt":"a blue planet","size":"512x512","n":1}
-}
-```
+完整逐接口说明见 [异步任务接口详情 / Async task API reference](TASKS.md)，包含创建、列表、查询、取消和重试的参数和示例。普通话发音评测提交 `capability=pronunciation`、目标汉字和 WAV 文件 ID，也可通过 [MCP](MCP.md) 调用。
 
-`POST /v1/tasks` 接受 image、tts、asr。parameters 使用对应同步媒体参数（不需要 model）；ASR 使用 file_id、可选 language、response_format。
+工作台 **接入文档 → 接口详情**、Swagger `/docs` 与 `/openapi.json` 均展示当前部署的任务参数。`POST /v1/tasks` 返回 202，使用 `/v1/tasks/{task_id}` 轮询终态。202 仅代表接受请求，执行失败通过 `error` 返回。
 
-返回 HTTP 202 与任务对象：id、model、capability、status、progress（0–100）、result、error、cancel_requested、created_at、started_at、finished_at、expires_at、request_id。时间戳为 UTC Unix 秒，界面使用浏览器本地时区显示。
-
-- `GET /v1/tasks?status=running&offset=0&limit=20`：只列当前用户媒体任务。
-- `GET /v1/tasks/{id}`：查询状态及结果，结果文件在 `result.files`。
-- `POST /v1/tasks/{id}/cancel`：取消排队任务，或协作取消运行任务。
-- `POST /v1/tasks/{id}/retry`：只允许重试 failed/cancelled；创建新任务，重新校验当前授权和模型状态。
-
-成功终态 result 随能力变化：图片/音频为文件列表，ASR 为 text。跨用户查询或任务过期返回 404。过期排队任务由 Worker 标记失败后清理。列表最大 limit=200。
+See the [complete task reference](TASKS.md) for per-endpoint inputs, responses and examples. For Mandarin assessment, submit `capability=pronunciation`, the reference characters and a WAV file ID, or use [MCP](MCP.md). The console API reference and local Swagger/OpenAPI expose the deployed schemas. A 202 response acknowledges submission. Poll by task ID for the outcome.
 
 ## 文件
 
-- `POST /v1/files`：multipart file，首版上传 PCM WAV，返回文件元数据。
+- `POST /v1/files`：multipart file，支持 PNG/JPEG/WebP、PCM WAV/MP3/FLAC、MP4 与 UTF-8 文本，返回 201 文件元数据；ASR 输入仍限 PCM WAV。
 - `GET /v1/files?media_type=audio/wav&offset=0&limit=20`：分页与类型筛选。
 - `GET /v1/files/{id}`：元数据。
 - `GET /v1/files/{id}/content`：内容，必须鉴权，支持浏览器预览或客户端下载。
@@ -79,19 +79,34 @@ English: Speech uses the existing synchronous and task APIs. Download endpoints 
 
 元数据为 id、filename、media_type、size、created_at、expires_at、task_id、url。存储路径只用服务 UUID，与原始文件名无关。文件过期或不存在返回 404。管理员通过普通文件接口也只能访问自己的文件。
 
+## 模型简介 / Model descriptions
+
+管理模型的 POST / PUT 请求支持 `description` 字符串，最多 1000 字符，可显式传空字符串清除。GET `/api/v1/models` 返回保存的简介，仍按模型授权过滤；写操作仅限管理员会话和 CSRF。创建时省略该字段会按适配器补充默认简介；更新时省略会保留原简介，兼容旧客户端。简介是可编辑的用户内容，不随界面语言自动翻译，也不代表服务已部署就绪。
+
+升级执行 `uv run alembic upgrade head`，迁移 `c82d6f1a904e` 为已有模型按适配器补充简介，未知适配器使用通用说明；默认 Mock 初始化和主模型下载注册也生成简介。迁移只修改模型描述信息，不加载模型或访问上游。
+
+English: Management model requests accept an editable `description` of up to 1000 characters; an explicit empty string clears it. Model listings return descriptions under existing grants. Omission on creation uses an adapter-specific default; omission on update preserves existing text. Writes still require an administrator session and CSRF. Descriptions are user content and are not automatically translated. Run `uv run alembic upgrade head` to backfill existing configurations; defaults indicate capabilities and requirements, not deployment readiness.
+
 ## Web 会话及管理
 
 `POST /api/v1/auth/login` 接受 username/password，返回 user/csrf_token 并设置 HttpOnly、SameSite=Strict Cookie。后续写操作带 `X-CSRF-Token`；GET `/auth/me` 获取当前用户及 CSRF，POST `/auth/logout` 注销。POST `/auth/password` 验证旧密码并撤销该用户所有会话。
 
 - `/api/v1/models`：授权模型列表；管理员 POST 创建、PUT `/{id}` 修改。
 - `/api/v1/models/{id}/{enable|disable|load|unload}`：管理员控制动作；启用不意味着立即加载。
-- `/api/v1/adapters`：能力、可执行状态与 Mock 配置 JSON Schema。
-- `/api/v1/keys`：当前用户列表、POST 创建；DELETE `/{id}` 撤销。原文仅创建响应展示一次。
+- `/api/v1/adapters`：能力、可执行状态、配置 JSON Schema，以及 `description`（中文简介）和 `description_en`（英文简介）；所有已登录用户可读，API Key 无权访问。
+- `/api/v1/keys`：当前用户列表、POST 创建、PATCH `/{key_id}` 编辑、DELETE `/{key_id}` 撤销。原文仅创建响应展示一次。
 - `/api/v1/users`：管理员列表、创建；PATCH `/{id}` 管理 enabled、password、model_ids。
 - `/api/v1/logs`：分页，支持 model/status/request_id/since/until；管理员看全局元数据，普通用户看自己的。
 - `/api/v1/overview`：近 24 小时调用、延迟、任务、模型和模拟资源快照。
 
+
+Adapter registry entries include Chinese `description` and English `description_en` explaining their purpose and requirements. These are static metadata, including explicit Mock and unimplemented-template limitations, and do not indicate deployment readiness.
+
 Key 的模型列表与用户当前授权始终取交集；Key 不因之后新加用户授权而自动扩大自身范围。撤销、过期或账号禁用后不再通过鉴权；禁用账号同时撤销其现有 Key，重新启用后需创建新 Key。RPM 是 Redis 原子固定分钟窗口，针对该 Key 的所有业务请求计数（包括轮询），超限返回 429 和 Retry-After。
+
+在工作台 **API Key → 编辑 API Key** 可以修改自己的 Key 名称、模型权限、每分钟请求上限和过期时间。`PATCH /api/v1/keys/{key_id}` 接受 `name`、`model_ids`（至少一个当前用户有权访问的模型 UUID）、`rpm`（1–10000）及 `expires_at`（未来的 Unix 秒，传 `null` 清除过期时间）。省略的字段保留原值。保存后继续使用原密钥。已撤销的 Key 返回 `409 key_revoked`。
+
+In **API Key → Edit API key**, update the name, model access, requests per minute and expiration of a key you own. `PATCH /api/v1/keys/{key_id}` accepts `name`, `model_ids` (one or more model UUIDs you can access), `rpm` (1–10000) and `expires_at` (future Unix seconds, or `null` to clear it). Omitted fields keep their values. The original secret stays valid after saving as long as the key is active. Revoked keys return `409 key_revoked`.
 
 ## 常见错误
 
@@ -144,3 +159,11 @@ Chat 请求新增 `max_completion_tokens`，与 max_tokens 同时提供返回 42
 稳定错误码包括：`provider_encryption_unavailable`、`provider_decryption_failed`（503）；`provider_connection_busy`、`provider_connection_in_use`、`duplicate_connection`（409）；`provider_connection_not_found`（404）；`upstream_authentication_failed`（502）、`upstream_rate_limit`（429）、`upstream_timeout`（504）、`upstream_invalid_response`、`upstream_stream_incomplete`、`upstream_unsupported_response`（502）。HTTP 流建立后的错误以 SSE error 事件返回，不发送成功 DONE。生成不自动重试。
 
 **English:** Provider management requires an administrator session and CSRF on writes. API keys are write-only; reads return only `has_api_key`. Models bind a reusable connection through nullable `provider_connection_id`; connected chat configuration contains only the upstream `model` and optional `token_parameter`. Legacy environment references remain supported. Chat accepts mutually exclusive `max_tokens` and `max_completion_tokens`; omitted sampling parameters are not sent upstream. Error codes are stable and sanitized. Stream errors never end with a success DONE event.
+
+### CUDA devices / CUDA 设备
+
+`POST /api/v1/models` 与 `PUT /api/v1/models/{id}` 的 `device` 接受 `cpu`、`virtual:0` 和 `cuda:0` 至 `cuda:999`。CUDA 仅用于四种本地语音 Adapter，`memory_mb` 必须大于 0，设备写在顶层而非 `config`。保存配置不探测 GPU；加载时由 Worker 检查。管理端点原有管理员会话、CSRF 和 Key 限制不变。现有设备列可存储 CUDA ID，无 SQL 结构变更。
+
+`GET /api/v1/overview` 的 `runtime` 新增 `gpu_enabled`、可选的 `gpu_error` 和 `gpu_sampled_at`（Unix 秒）；`devices[]` 新增每设备 `simulated`。CUDA 的 `used_mb` / `free_mb` 是全设备实测值，`virtual:0` 是模拟预算。`runtime.simulated=false` 表示包含真实设备，混合列表必须按设备区分。探测失败清除真实设备旧读数，保留明确的错误代码。
+
+English: Model create/update accepts `cuda:N` (logical IDs 0–999) for local speech only, with a positive VRAM budget. Device belongs to the top-level model, never the engine config. Saving does not probe hardware; the single Worker validates CUDA on load. Overview adds `gpu_enabled`, optional `gpu_error`/`gpu_sampled_at` and a per-device `simulated` flag. Real memory metrics include other applications; virtual metrics remain simulated. No SQL schema changes. See [CUDA deployment and error codes](SPEECH.md#nvidia-gpu--cuda).

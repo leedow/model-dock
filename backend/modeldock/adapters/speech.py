@@ -7,16 +7,18 @@ import contextlib
 import json
 import os
 import sys
+import sysconfig
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from modeldock.adapters.base import Artifact, BaseAdapter, InferenceResult, context
 from modeldock.adapters.remote import RemoteConfig
 from modeldock.config import get_settings
 from modeldock.errors import DockError
+from modeldock.schemas import PronunciationOutput
 from modeldock.services.files import validate_audio
 
 
@@ -33,6 +35,14 @@ class LocalSpeechConfig(BaseModel):
     max_output_mb: int = Field(default=25, ge=1, le=100)
 
     _model_path = field_validator("model_path")(relative_path)
+
+
+PRONUNCIADA_MODEL = "zipa-small-crctc-500k"
+PRONUNCIADA_WEIGHTS = {"int8": "model.int8.onnx", "fp16": "model.fp16.onnx", "fp32": "model.onnx"}
+
+
+class PronunciadaConfig(LocalSpeechConfig):
+    precision: Literal["int8", "fp16", "fp32"] = "int8"
 
 
 class FunASRConfig(LocalSpeechConfig):
@@ -52,7 +62,7 @@ class FunASRConfig(LocalSpeechConfig):
 
 class WhisperConfig(LocalSpeechConfig):
     language: str | None = Field(default=None, pattern=r"^[a-z]{2,3}$")
-    compute_type: Literal["int8", "float32"] = "int8"
+    compute_type: Literal["int8", "float32", "float16", "int8_float16"] = "int8"
     beam_size: int = Field(default=5, ge=1, le=10)
     vad_filter: bool = False
 
@@ -84,6 +94,8 @@ class LocalSpeechAdapter(BaseAdapter):
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
         self.process: asyncio.subprocess.Process | None = None
+        # Set by the Worker from Model.device, never from the engine config.
+        self.device = "cpu"
         # A model process has one active call. Cancelling it cannot kill another inference.
         self.lock = asyncio.Lock()
 
@@ -109,14 +121,21 @@ class LocalSpeechAdapter(BaseAdapter):
             ) from None
         if result.get("error"):
             code = result["error"]
+            if code == "invalid_reference":
+                raise DockError("Pronunciada could not read the reference text", code, 422, "reference_text")
             if code not in {
                 "speech_dependencies_missing",
                 "model_files_missing",
                 "invalid_audio",
                 "invalid_output",
+                "gpu_unavailable",
+                "unsupported_compute_type",
+                "resource_exhausted",
             }:
                 code = "speech_engine_error"
-            raise DockError("Local speech engine failed; check dependencies and local model files", code, 503)
+            raise DockError(
+                "Local speech engine failed; check device, dependencies and local model files", code, 503
+            )
         return result
 
     async def _start(self) -> None:
@@ -130,7 +149,16 @@ class LocalSpeechAdapter(BaseAdapter):
             "TRANSFORMERS_OFFLINE": "1",
             "HF_HUB_DISABLE_TELEMETRY": "1",
             "OMP_NUM_THREADS": str(self.config.ncpu),
+            "MODELDock_ENGINE_PARENT_PID": str(os.getpid()),
         }
+        if self.device.startswith("cuda:"):
+            # CTranslate2 loads cuBLAS/cuDNN dynamically. Reuse the CUDA libraries
+            # pinned by the existing Torch extra, before the child imports them.
+            packages = Path(sysconfig.get_paths()["purelib"])
+            libraries = sorted((packages / "nvidia").glob("*/lib"))
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(
+                [*(str(path) for path in libraries), env.get("LD_LIBRARY_PATH", "")]
+            )
         self.process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -145,7 +173,12 @@ class LocalSpeechAdapter(BaseAdapter):
         self.process.stdin.write(
             (
                 json.dumps(
-                    {"engine": self.engine, "config": self.config.model_dump(), "model_path": str(path)}
+                    {
+                        "engine": self.engine,
+                        "config": self.config.model_dump(),
+                        "model_path": str(path),
+                        "device": self.device,
+                    }
                 )
                 + "\n"
             ).encode()
@@ -202,7 +235,7 @@ class LocalSpeechAdapter(BaseAdapter):
     async def infer(self, payload: dict[str, Any]) -> InferenceResult:
         self.validate_payload(payload)
         request: dict[str, Any] = {"payload": payload}
-        if self.capability == "asr":
+        if self.capability in {"asr", "pronunciation"}:
             file = context().files.get(payload["file_id"])
             if not file:
                 raise DockError("Audio input unavailable", "not_found", 404)
@@ -221,6 +254,12 @@ class LocalSpeechAdapter(BaseAdapter):
                     if not isinstance(result.get("text"), str):
                         raise DockError("Invalid transcription result", "invalid_output", 502)
                     return InferenceResult({"text": result["text"], "mock": False})
+                if self.capability == "pronunciation":
+                    try:
+                        assessment = PronunciationOutput.model_validate(result)
+                    except ValidationError:
+                        raise DockError("Invalid pronunciation result", "invalid_output", 502) from None
+                    return InferenceResult(assessment.model_dump())
                 content = base64.b64decode(result["audio"], validate=True)
                 if not content or len(content) > self.config.max_output_mb * 1024 * 1024:
                     raise DockError("Speech output exceeds limit", "invalid_output", 502)
@@ -252,6 +291,13 @@ class FasterWhisperAdapter(LocalSpeechAdapter):
     capability = "asr"
     config_model = WhisperConfig
     engine = "faster_whisper"
+
+
+class PronunciadaAdapter(LocalSpeechAdapter):
+    capability = "pronunciation"
+    config_model = PronunciadaConfig
+    engine = "pronunciada"
+    supports_cuda = False
 
 
 class KokoroAdapter(LocalSpeechAdapter):

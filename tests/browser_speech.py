@@ -6,8 +6,10 @@ import hashlib
 import httpx
 from modeldock.adapters import REGISTRY
 from modeldock.adapters.base import BaseAdapter, InferenceResult
+from modeldock.adapters.cosyvoice import CosyVoiceAdapter
 from modeldock.adapters.mock import MockTTSAdapter
-from modeldock.adapters.speech import KokoroAdapter, SenseVoiceAdapter
+from modeldock.adapters.speech import KokoroAdapter, PronunciadaAdapter, SenseVoiceAdapter
+from modeldock.schemas import PronunciationOutput
 from modeldock.services.model_downloads import CATALOG, DownloadManager
 
 
@@ -19,7 +21,8 @@ def install() -> None:
 
     def respond(request):
         preset = next(p for p in CATALOG.values() if p.repo in request.url.path)
-        files = {name: ("browser fixture:" + name).encode() for name in preset.files}
+        names = {name for entry in CATALOG.values() if entry.repo == preset.repo for name in entry.files}
+        files = {name: ("browser fixture:" + name).encode() for name in sorted(names)}
         if "/api/models/" in request.url.path:
             return httpx.Response(
                 200,
@@ -61,5 +64,44 @@ def install() -> None:
         async def infer(self, payload):
             return InferenceResult({"text": "Browser speech fixture transcript", "mock": False})
 
+    class BrowserCosyVoice(CosyVoiceAdapter):
+        async def load(self):
+            await super().load()
+            await self.client.aclose()
+            self.client = httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"\x00\x00" * 2400))
+            )
+
+    class BrowserPronunciada(BaseAdapter):
+        capability = "pronunciation"
+        config_model = PronunciadaAdapter.config_model
+        local_speech = True
+        supports_cuda = False
+
+        async def infer(self, payload):
+            text = payload["reference_text"]
+            result = PronunciationOutput.model_validate(
+                {
+                    "reference_text": text,
+                    "score": 0.75,
+                    "retry_recommended": False,
+                    "audio_issues": [],
+                    "words": [
+                        {
+                            "text": text,
+                            "score": 0.75,
+                            "sounds_score": 0.9,
+                            "omitted": False,
+                            "syllables": [
+                                {"text": text, "expected_tone": 1, "heard_tone": 3, "tone_score": 0.25}
+                            ],
+                        }
+                    ],
+                }
+            )
+            return InferenceResult(result.model_dump())
+
+    REGISTRY["cosyvoice.tts"] = BrowserCosyVoice
     REGISTRY["local.kokoro.tts"] = BrowserKokoro
     REGISTRY["local.sensevoice.asr"] = BrowserASR
+    REGISTRY["local.pronunciada.pronunciation"] = BrowserPronunciada

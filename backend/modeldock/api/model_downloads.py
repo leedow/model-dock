@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 
 from modeldock.entities import Model, ModelDownload, User
 from modeldock.errors import DockError
+from modeldock.model_descriptions import default_model_description
 from modeldock.security import Principal, admin
 from modeldock.services.model_downloads import CATALOG, public_download
 
@@ -15,7 +16,15 @@ router = APIRouter(prefix="/api/v1/model-downloads", tags=["Model downloads"])
 
 class DownloadInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    preset: Literal["sensevoice", "paraformer", "faster-whisper", "kokoro"]
+    preset: Literal[
+        "sensevoice",
+        "paraformer",
+        "faster-whisper",
+        "kokoro",
+        "pronunciada-int8",
+        "pronunciada-fp16",
+        "pronunciada-fp32",
+    ]
 
 
 @router.get("/catalog")
@@ -27,7 +36,7 @@ async def catalog(principal: Principal = Depends(admin)):
                 "name": preset.name,
                 "repo": preset.repo,
                 "adapter": preset.adapter,
-                "capability": "tts" if key == "kokoro" else "asr",
+                "capability": preset.capability,
                 "config": preset.config,
             }
             for key, preset in CATALOG.items()
@@ -108,7 +117,8 @@ async def register(download_id: str, request: Request, principal: Principal = De
             raise DockError("A model with this name already exists", "model_exists", 409)
         model = Model(
             name=name,
-            capability="tts" if row.preset == "kokoro" else "asr",
+            description=default_model_description(preset.adapter),
+            capability=preset.capability,
             adapter=preset.adapter,
             config=preset.config,
             device="cpu",

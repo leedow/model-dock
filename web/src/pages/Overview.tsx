@@ -1,4 +1,5 @@
-import { Alert, Button, Card, Progress, Space, Table, Tag } from "antd";
+import { Alert, Button, Card, Progress, Select, Space, Table, Tag } from "antd";
+import { useState } from "react";
 import {
   ArrowRightOutlined,
   CheckCircleOutlined,
@@ -25,7 +26,11 @@ export function OverviewPage() {
   });
   const models = useRows<Model>("/api/v1/models");
   const data = overview.data;
-  const device = data?.runtime.devices[0];
+  const [selectedDevice, setSelectedDevice] = useState<string>();
+  const device =
+    data?.runtime.devices.find((d) => d.id === selectedDevice) ||
+    data?.runtime.devices[0];
+  const simulated = device?.simulated ?? !device?.id.startsWith("cuda:");
   const metrics = [
     {
       key: "todayCalls",
@@ -197,21 +202,43 @@ export function OverviewPage() {
           title={t("resources")}
           extra={
             <Tag color="purple" bordered={false}>
-              {t("mock")}
+              {t(simulated ? "mock" : "realGPU")}
             </Tag>
           }
         >
           <div className="gpu-heading">
             <div className="gpu-chip">GPU</div>
             <div>
-              <strong>{t("virtualGPU")} 0</strong>
+              <strong>
+                {simulated ? t("virtualGPU") + " 0" : device?.name}
+              </strong>
               <p>
                 {device
-                  ? `${(device.total_mb / 1024).toFixed(0)} GB · SIMULATED`
+                  ? `${(device.total_mb / 1024).toFixed(0)} GB · ${simulated ? "SIMULATED" : device.id}`
                   : "—"}
               </p>
             </div>
           </div>
+          {(data?.runtime.devices.length || 0) > 1 && (
+            <Select
+              aria-label={t("device")}
+              value={device?.id}
+              onChange={setSelectedDevice}
+              options={data?.runtime.devices.map((d) => ({
+                value: d.id,
+                label: d.id + " · " + d.name,
+              }))}
+              style={{ width: "100%", marginBottom: 12 }}
+            />
+          )}
+          {data?.runtime.gpu_error && (
+            <Alert
+              type="warning"
+              showIcon
+              message={t("gpuUnavailable")}
+              description={data.runtime.gpu_error}
+            />
+          )}
           <div className="resource-value">
             <span>{t("allocated")}</span>
             <strong>

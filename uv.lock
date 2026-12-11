@@ -839,6 +839,15 @@ wheels = [
 ]
 
 [[package]]
+name = "httpx-sse"
+version = "0.4.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/4c/751061ffa58615a32c31b2d82e8482be8dd4a89154f003147acee90f2be9/httpx_sse-0.4.3.tar.gz", hash = "sha256:9b1ed0127459a66014aec3c56bebd93da3c1bc8bb6618c8082039a44889a755d", size = 15943, upload-time = "2025-10-10T21:48:22.271Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d2/fd/6668e5aec43ab844de6fc74927e155a3b37bf40d7c3790e49fc0406b6578/httpx_sse-0.4.3-py3-none-any.whl", hash = "sha256:0ac1c9fe3c0afad2e0ebb25a934a59f4c7823b60792691f779fad2c5568830fc", size = 8960, upload-time = "2025-10-10T21:48:21.158Z" },
+]
+
+[[package]]
 name = "huggingface-hub"
 version = "0.36.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1006,6 +1015,23 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/19/74/a633ee74eb36c44aa6d1095e7cc5569bebf04342ee146178e2d36600708b/jsonschema_specifications-2025.9.1.tar.gz", hash = "sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d", size = 32855, upload-time = "2025-09-08T01:34:59.186Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/41/45/1a4ed80516f02155c51f51e8cedb3c1902296743db0bbc66608a0db2814f/jsonschema_specifications-2025.9.1-py3-none-any.whl", hash = "sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe", size = 18437, upload-time = "2025-09-08T01:34:57.871Z" },
+]
+
+[[package]]
+name = "kaldi-native-fbank"
+version = "1.23.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/28/a2055eb4434b4ae5bc9f17184f44507cecc60c6d45764a3b18359f1ff811/kaldi_native_fbank-1.23.3.tar.gz", hash = "sha256:af54eb91319c28f1a6ed37b15ff1bbb9006438a990bae040bb0c51d2c650f8b8", size = 198506, upload-time = "2026-11-19T12:05:34.917Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ab/59/e84c2cea553b3e36a1d04b0d47f49bf06f79e963d4c5ac350e696e9b26cc/kaldi_native_fbank-1.23.3-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:5c3aeb82ec77bdab65ad328c30b5f67db592df7c951ccd4143c3d9b653c5069b", size = 847823, upload-time = "2026-11-19T15:35:21.384Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/3d/993846980473d2433d71916d8703cb1195e2d3214c9a55f63a0ec97b1b8c/kaldi_native_fbank-1.23.3-cp312-cp312-macosx_10_15_x86_64.whl", hash = "sha256:237be1d5ef2873ed7035c8d18f4a91d7dd63b56db5cd2136814613ef3f3ddca4", size = 483219, upload-time = "2026-11-19T15:47:15.065Z" },
+    { url = "https://files.pythonhosted.org/packages/27/44/b2c945c7520bd021b48beff70fe8b12b1061f21741c51b4174e5170fd7ab/kaldi_native_fbank-1.23.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:c3270c8b93636717964e15dc6144fe620cab345ba0348b6b8086a3967478ec14", size = 450655, upload-time = "2026-11-19T16:17:59.448Z" },
+    { url = "https://files.pythonhosted.org/packages/60/76/a8a0ba7dae115f72b926ee49f8e5897b64ad158acb2ac462cf584c19ac31/kaldi_native_fbank-1.23.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6156694b9705814c5b923f14f1523c3c7182ff10408ae77b2ec2cc8a7eb28e3a", size = 508113, upload-time = "2026-11-19T12:08:53.182Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/12/5ec7531f90e14a60317a7de5ea8918318db8dfbbf1bb2477c0d129dda0e1/kaldi_native_fbank-1.23.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d9df921b59621faeeeea91bf9241d1efca6256bc8774a2801b0ff5d78147a78d", size = 549754, upload-time = "2026-11-19T12:06:12.92Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/c1/106c7cfa3166e8d3bc7fc1bce74c529747be50637f441d04a175b93e63a3/kaldi_native_fbank-1.23.3-cp312-cp312-manylinux_2_34_armv7l.manylinux_2_35_armv7l.whl", hash = "sha256:f8a66c54aa5da4dc1e319b56c01108461ca82b5628e0acda1362854d8024d239", size = 424260, upload-time = "2026-11-19T11:18:59.457Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/d9/fcd3ba44d3db0b2e0a0d2077ccb24cb58d5449235c318e7c708d2bff82c3/kaldi_native_fbank-1.23.3-cp312-cp312-win32.whl", hash = "sha256:40ad78787626c279ee38056af97cc577518c3818dc1ef0e655f2772a511c018f", size = 377913, upload-time = "2026-11-19T12:09:41.299Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/2b/260b9fd448611f4ff4db671285585089e2fce626812f78c2e57dfedd4f0d/kaldi_native_fbank-1.23.3-cp312-cp312-win_amd64.whl", hash = "sha256:078b0b05925212ac43d1dc6a47af16f3a27c56bcd11f718a52d3943e4fbe174f", size = 432437, upload-time = "2026-11-19T12:07:27.447Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/76/0a195c56843b6a95b8574e0793bb5ea4338df488f48d235d97a7f007d9b2/kaldi_native_fbank-1.23.3-cp312-cp312-win_arm64.whl", hash = "sha256:7174701081162de9d89f2c1b178e1f55837399b14eba643c8242b7b751ba7c91", size = 407427, upload-time = "2026-11-19T11:13:09.223Z" },
 ]
 
 [[package]]
@@ -1194,6 +1220,31 @@ wheels = [
 ]
 
 [[package]]
+name = "mcp"
+version = "1.30.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx" },
+    { name = "httpx-sse" },
+    { name = "jsonschema" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "python-multipart" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
+    { name = "sse-starlette" },
+    { name = "starlette" },
+    { name = "typing-extensions" },
+    { name = "typing-inspection" },
+    { name = "uvicorn", marker = "sys_platform != 'emscripten'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ba/93/0142dc84a666daf8ad51a34268f34c12fd6fda4f3810c4be2504eecc8212/mcp-1.30.0.tar.gz", hash = "sha256:445414625fce5c295faa505bb11bacece661ab6f4028d57c935db57820b7a3e4", size = 680511, upload-time = "2026-09-07T14:34:15.845Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f5/f4/e58bc33317c92a0203664daaf00bf6f41166cc0149e5d6870a03f7cd004a/mcp-1.30.0-py3-none-any.whl", hash = "sha256:666edb5009503e1047c9d60346a756f94b261f05cc2625f23d41c728ffc484d0", size = 234581, upload-time = "2026-09-07T14:34:14.266Z" },
+]
+
+[[package]]
 name = "mdurl"
 version = "0.1.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1260,6 +1311,9 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff" },
 ]
+mcp = [
+    { name = "mcp" },
+]
 speech-asr = [
     { name = "faster-whisper" },
     { name = "funasr" },
@@ -1271,6 +1325,9 @@ speech-asr = [
 ]
 speech-edge = [
     { name = "edge-tts" },
+]
+speech-pronunciation = [
+    { name = "pronunciada", extra = ["zh"] },
 ]
 speech-tts = [
     { name = "kokoro" },
@@ -1294,6 +1351,7 @@ requires-dist = [
     { name = "funasr", marker = "extra == 'speech-asr'", specifier = "==1.2.7" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "kokoro", marker = "extra == 'speech-tts'", specifier = "==0.9.4" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = "==1.30.0" },
     { name = "misaki", extras = ["zh"], marker = "extra == 'speech-tts'", specifier = "==0.9.4" },
     { name = "modelscope", marker = "extra == 'speech-asr'", specifier = "==1.31.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==1.15.0" },
@@ -1301,6 +1359,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'speech-tts'", specifier = "==1.26.4" },
     { name = "openai", marker = "extra == 'dev'", specifier = "==1.75.0" },
     { name = "pillow", specifier = "==11.2.1" },
+    { name = "pronunciada", extras = ["zh"], marker = "extra == 'speech-pronunciation'", specifier = "==1.1.0" },
     { name = "pydantic-settings", specifier = "==2.9.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==8.3.5" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = "==0.26.0" },
@@ -1315,7 +1374,7 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'speech-tts'", specifier = "==4.51.3" },
     { name = "uvicorn", extras = ["standard"], specifier = "==0.34.2" },
 ]
-provides-extras = ["speech-edge", "speech-asr", "speech-tts", "dev"]
+provides-extras = ["speech-edge", "speech-asr", "speech-tts", "speech-pronunciation", "mcp", "dev"]
 
 [[package]]
 name = "modelscope"
@@ -1674,6 +1733,15 @@ wheels = [
 ]
 
 [[package]]
+name = "opencc-python-reimplemented"
+version = "0.1.7"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8d/6d/c6f37eed651dd6b752e50f80a93396cdaa42a6acc6ce05ad7452303ea511/opencc-python-reimplemented-0.1.7.tar.gz", hash = "sha256:4f777ea3461a25257a7b876112cfa90bb6acabc6dfb843bf4d11266e43579dee", size = 482566, upload-time = "2023-02-11T03:58:42.25Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/30/6b/055b7806f320cc8f2cdf23c5f70221c0dc1683fca9ffaf76dfc2ad4b91b6/opencc_python_reimplemented-0.1.7-py2.py3-none-any.whl", hash = "sha256:41b3b92943c7bed291f448e9c7fad4b577c8c2eae30fcfe5a74edf8818493aa6", size = 481813, upload-time = "2023-02-11T03:58:39.66Z" },
+]
+
+[[package]]
 name = "ordered-set"
 version = "4.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1799,6 +1867,28 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/2c/3d/4159b57736ced0fd22553226df20a985ef7655519c80ffcb8a9fb49ebeee/proces-0.1.7.tar.gz", hash = "sha256:70a05d9e973dd685f7a9092c58be695a8181a411d63796c213232fd3fdc43775", size = 31188, upload-time = "2023-09-09T03:27:38.158Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/6f/88/06cc0c7d890ed8d7e16ef0e56880dea516a21643fb1f3a69a50f4cc6f716/proces-0.1.7-py3-none-any.whl", hash = "sha256:308325bbc96877263f06e57e5e9c760c4b42cc722887ad60be6b18fc37d68762", size = 137718, upload-time = "2023-09-09T03:27:35.463Z" },
+]
+
+[[package]]
+name = "pronunciada"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "kaldi-native-fbank" },
+    { name = "numpy" },
+    { name = "onnxruntime" },
+    { name = "soundfile" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/08/05/058e342a64e6ab1d52636f66dd8e043eb7e83cd74ffe6d0094eb07e061c0/pronunciada-1.1.0.tar.gz", hash = "sha256:8f9f1d95f9081280d4aa8ed609c15ce989cc54af1d6060018fd65ad07910e280", size = 34609529, upload-time = "2026-11-24T00:58:47.501Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3f/eb/aa2fcafcd9cb79a0098b011d3d9134ef8624617cd48b4ea5f68edea162d7/pronunciada-1.1.0-py3-none-any.whl", hash = "sha256:d9ecff7ca562567bb392ef0ea5b4c29e6865eaf10dc083c1ecc3ad52e189eff6", size = 34515904, upload-time = "2026-11-24T00:58:42.131Z" },
+]
+
+[package.optional-dependencies]
+zh = [
+    { name = "jieba" },
+    { name = "opencc-python-reimplemented" },
+    { name = "pypinyin" },
 ]
 
 [[package]]
@@ -1941,6 +2031,20 @@ wheels = [
 ]
 
 [[package]]
+name = "pyjwt"
+version = "2.15.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/43/ea/5194e52748b0da83d71e082d75496eaec6e58f419f5e184786ded517e6a9/pyjwt-2.15.1.tar.gz", hash = "sha256:4f259e80cdfb6b3fc18a7de51fd1ef9ec79652f25019bae68975ca2468a34df8", size = 121252, upload-time = "2026-09-28T18:40:42.598Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl", hash = "sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193", size = 33860, upload-time = "2026-09-28T18:40:41.429Z" },
+]
+
+[package.optional-dependencies]
+crypto = [
+    { name = "cryptography" },
+]
+
+[[package]]
 name = "pynndescent"
 version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2053,6 +2157,16 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/db/39/8d94737fd6fab4028687575099566a125100f3ba8c638f861506747d7b7c/pytorch_wpe-0.0.1.tar.gz", hash = "sha256:fc7e706b5411800c4483fe94db7dcd82ecf6c57bc013af529ab4fb675c9cc29c", size = 4457, upload-time = "2021-03-05T10:10:09.593Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/23/de/c47967a11bfe68cb28d2f19e55c7027993c3721eba79813db65d245e4ced/pytorch_wpe-0.0.1-py3-none-any.whl", hash = "sha256:fa0dc9f818fba81b36c1a51a53331cf6ed975f29b33f23e07b0deb4bee82eaad", size = 8080, upload-time = "2021-03-05T10:10:08.686Z" },
+]
+
+[[package]]
+name = "pywin32"
+version = "312"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/83/ff/32aa7d2ed0ab12b323aaa64f9b75e6ad4f8fd09f9ccfc28c79414d46838d/pywin32-312-cp312-cp312-win32.whl", hash = "sha256:dab4f65ac9c4e48400a2a0530c46c3c579cd5905ecd11b80692373915269208b", size = 6371877, upload-time = "2026-06-04T07:49:28.836Z" },
+    { url = "https://files.pythonhosted.org/packages/03/d9/77040d3b43df3f3be32ea289433d660d2727f5ba327bc73be835127d9d60/pywin32-312-cp312-cp312-win_amd64.whl", hash = "sha256:b457f6d628a47e8a7346ce22acb7e1a46a4a78b52e1d17e1af56871bd19a93bc", size = 6914841, upload-time = "2026-06-04T07:49:31.85Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/cc/7b1ec671775756020a0ee7f4feeaf3c568f0ab86bd3900088cf986937a92/pywin32-312-cp312-cp312-win_arm64.whl", hash = "sha256:6017c58e12f6809fbb0555b75df144c2922a9ffd18e4b9b5afa863b6c1a9d950", size = 6727901, upload-time = "2026-06-04T07:49:34.244Z" },
 ]
 
 [[package]]
@@ -2532,6 +2646,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/49/87/5fa010f355b831570e0581d20ac9a0b888da6f901a79fcfcf88911f019ac/srsly-2.5.6-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:be1e22345c1190fc825f1bc2ab5f47e57c718ffd6f9492cf498aa7d7544bf399", size = 1212111, upload-time = "2026-11-03T23:36:46.661Z" },
     { url = "https://files.pythonhosted.org/packages/98/cb/2f9b85cba2b44bfe11a5d8278c80afa6f0c7ce8a44d0d2c1f080c1cb36b0/srsly-2.5.6-cp312-cp312-win_amd64.whl", hash = "sha256:edae8bb9b2e8fa9b7e03bd9e5099093a9eaf153baf922b718354068b8d1370ea", size = 678797, upload-time = "2026-11-03T23:36:48.218Z" },
     { url = "https://files.pythonhosted.org/packages/f1/3e/c742a61cd68897d036ee89ae640a7c80d1a9be809899dc655033094fbac1/srsly-2.5.6-cp312-cp312-win_arm64.whl", hash = "sha256:5f1d741d1d5dc7cea0ec07b1bd2202f5edd365fa16a247d158cbd4dc14736262", size = 671785, upload-time = "2026-11-03T23:36:49.887Z" },
+]
+
+[[package]]
+name = "sse-starlette"
+version = "3.0.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/db/3c/fa6517610dc641262b77cc7bf994ecd17465812c1b0585fe33e11be758ab/sse_starlette-3.0.3.tar.gz", hash = "sha256:88cfb08747e16200ea990c8ca876b03910a23b547ab3bd764c0d8eb81019b971", size = 21943, upload-time = "2025-10-30T18:44:20.117Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/23/a0/984525d19ca5c8a6c33911a0c164b11490dd0f90ff7fd689f704f84e9a11/sse_starlette-3.0.3-py3-none-any.whl", hash = "sha256:af5bf5a6f3933df1d9c7f8539633dc8444ca6a97ab2e2a7cd3b6e431ac03a431", size = 11765, upload-time = "2025-10-30T18:44:18.834Z" },
 ]
 
 [[package]]

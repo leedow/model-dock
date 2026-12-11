@@ -39,6 +39,7 @@ class Model(Base):
     __tablename__ = "models"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     name: Mapped[str] = mapped_column(String(80), unique=True)
+    description: Mapped[str] = mapped_column(String(1000), default="", server_default="")
     capability: Mapped[str] = mapped_column(String(20))
     adapter: Mapped[str] = mapped_column(String(80))
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)

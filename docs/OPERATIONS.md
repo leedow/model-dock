@@ -19,6 +19,8 @@
 | FILE_RETENTION_DAYS | 7；也控制任务保留期 |
 | LOG_RETENTION_DAYS | 30 |
 | VIRTUAL_GPU_MB | 24576；明确为模拟资源 |
+| GPU_ENABLED | false；Worker 显式启用 NVIDIA CUDA 探测与加载 |
+| GPU_RESERVE_MB | 256；每个真实设备加载后保留的空闲显存余量 |
 | UPLOAD_MAX_MB | 25 |
 | WORKER_LEASE_SECONDS | 20；续约每秒一次 |
 | PORT | 8000 |
@@ -28,6 +30,10 @@ Compose 额外读取 `POSTGRES_PASSWORD`、`MODELDock_BIND_HOST`（默认 127.0.
 镜像使用固定版本基础镜像与锁文件，PostgreSQL/Redis 使用明确摘要。镜像内以 UID 10001 非 root 用户运行 API/Worker，共享文件卷继承镜像目录权限；挂载自建宿主目录时确保该 UID 可读写。
 
 ## 启动与升级
+
+AI 文档以 `/llms.txt`、`/llms-full.txt`、`/ai-docs` 和 `/ai-docs/openapi.json` 公开提供。反向代理应将这些路径交给 API，不能改写成前端 `index.html`；开发 Vite 已代理这些路径。公开内容仅限仓库中明确列出的 Markdown 和示例，不读取 `.env`、用户文件或运行配置。文档修改需随发布重新构建 wheel / Docker 镜像并重启 API；无需数据库迁移。
+
+AI documentation is served publicly at `/llms.txt`, `/llms-full.txt`, `/ai-docs` and `/ai-docs/openapi.json`. Reverse proxies must forward these paths to the API instead of rewriting them to the SPA; Vite development proxies are configured. Only allowlisted authored Markdown/examples are published. Rebuild the wheel/image and restart the API to deploy documentation changes; no database migration is needed for this documentation feature.
 
 ```bash
 docker compose up --build -d
@@ -69,7 +75,7 @@ docker compose up -d worker api
 - **首次启动失败**：检查 ADMIN_PASSWORD 至少 12 字符；检查 migrate 日志，不要靠删除卷解决迁移错误。
 - **Runtime 离线**：查看 Worker 日志、Redis 连接及唯一租约；正常租约约 20 秒过期。不要手工清除仍活跃 Worker 的锁。
 - **模型无法编辑**：先完成/取消任务并卸载模型；运行参数不支持热修改。
-- **显存不足**：调整模拟 memory_mb 或停用空闲模型；页面不是实际 GPU 监控。
+- **显存不足**：virtual:0 为模拟预算；CUDA 检查真实空闲显存、每卡模型预算和保留余量。检查外部 GPU 进程、降低并发或卸载空闲模型；部署与设备错误见 [GPU 指南](SPEECH.md#nvidia-gpu--cuda)。
 - **文件无法播放/转写**：首版上传仅接受 PCM WAV；TTS 仅返回示例提示音。
 - **Key 429**：RPM 也包含模型列表与任务轮询，可降低轮询频率或调整 Key 限制。
 - **登录后写操作 403**：需要当前会话 CSRF，旧会话 token 无效。

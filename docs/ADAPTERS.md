@@ -1,8 +1,20 @@
 # Adapter 开发指南
 
+## 查看系统支持的适配器 / Browse supported adapters
+
+登录工作台后进入侧栏 **适配器**（`/adapters`）。所有已登录用户均可查看目录，按名称搜索、按能力或类型筛选，并在详情中查看支持的操作、配置示例、配置 JSON Schema 和通用请求参数 Schema。数据来自 `GET /api/v1/adapters` 的运行时注册表，不包含已保存模型配置或凭据；业务 API Key 不能访问该接口。
+
+列表名称下方和详情抽屉展示适配器简介，概述用途、依赖和使用边界。`GET /api/v1/adapters` 为每项提供 `description`（中文）与 `description_en`（英文），包括 Mock 和开发模板；界面随语言切换。简介属于注册表静态元数据，不是模型的可编辑简介，不需要数据库迁移。新增内置适配器时，在 `backend/modeldock/adapters/descriptions.py` 同步维护两种语言；扩展适配器暂未提供简介时，接口给出自定义适配器通用说明。
+
+Adapter names in the list and the details drawer include a description of purpose, requirements and limits. Each registry entry exposes Chinese `description` and English `description_en`, including Mock adapters and templates. The UI follows the selected language. Descriptions are static registry metadata and require no database migration. Add both languages in `backend/modeldock/adapters/descriptions.py` when adding a built-in adapter; unlisted extensions receive a generic custom-adapter description.
+
+“已实现”仅说明已有接入代码，不代表当前部署已安装依赖、配置权重或连通上游服务。Mock 为显式模拟；`template.local`、`template.remote` 尚未实现，只能保存为停用草稿。
+
+Open **Adapters** (`/adapters`) in the sidebar after signing in. All signed-in users can search the registry, filter by capability or type, and inspect supported operations, configuration examples, configuration JSON Schema and the shared request schema. The page reads `GET /api/v1/adapters`; it exposes no saved model settings or credentials and does not accept business API keys. Implemented adapters may still require dependencies, weights or service configuration. Mock output is simulated; unimplemented templates can only be saved as disabled drafts.
+
 本地语音 Adapter、子进程生命周期、可选依赖和主模型下载见 [语音模型指南](SPEECH.md)。
 
-模型通过 `adapter` 名称关联注册表，`capability` 为 `chat`、`image`、`tts`、`asr`、`video`、`subtitle` 之一。API、任务系统、鉴权和文件元数据不应感知具体推理框架。
+模型通过 `adapter` 名称关联注册表，`capability` 为 `chat`、`image`、`tts`、`asr`、`pronunciation`、`video`、`subtitle` 之一。API、任务系统、鉴权和文件元数据不应感知具体推理框架。普通话发音评测见 [Pronunciada 配置](SPEECH.md#普通话发音评测--mandarin-pronunciation-assessment)。
 
 ## 必须实现的能力
 
@@ -39,7 +51,7 @@ REGISTRY["custom.chat"] = CustomAdapter
 
 ## 本地加载
 
-用只读模型目录挂载权重。把预计显存配置为保守值，使用 cpu 或真实资源提供方支持的设备 ID。当前 API 仅允许 cpu、virtual:0；加入真实 GPU 时应同步扩展设备校验。卸载须清空引擎引用并验证设备资源释放。
+用只读模型目录挂载权重。把预计显存配置为保守值，使用 cpu 或真实资源提供方支持的设备 ID。当前 API 允许 cpu、virtual:0，本地语音还支持 cuda:N（N 为 0–999）；真实设备由显式启用的 CUDA ResourceProvider 探测。设备与资源预算写在 Model 顶层，Worker 传入引擎子进程。卸载须清空引擎引用并验证设备资源释放。
 
 ## 远程转发
 
@@ -57,3 +69,7 @@ Artifact 可使用 bytes 或临时 path；Worker 将产物转入统一存储，�
 
 
 `openai_compatible.chat` 和 `anthropic.chat` 可由 `provider_connection_id` 绑定管理员连接；构造及 validate_payload 只使用非敏感配置，Worker 调用 `bind_credentials` 注入私有凭据。不要把解密密钥添加到 Pydantic config 或序列化任务中。连接型模型仅保存 model/token_parameter；原有独立 Adapter 的 api_key_env 方式继续支持。
+
+`cosyvoice.tts` 已实现官方 CosyVoice FastAPI 协议，独立部署模型服务，支持五种配置模式并将 PCM16 转为 WAV。配置、采样率、参考音频和取消边界见 [CosyVoice 指南](SPEECH.md#cosyvoice-自部署服务--self-hosted-cosyvoice)。
+
+`cosyvoice.tts` integrates the official self-hosted CosyVoice FastAPI runtime with five configurable modes and PCM16-to-WAV conversion. See the [CosyVoice guide](SPEECH.md#cosyvoice-自部署服务--self-hosted-cosyvoice) for sample rates, reference files and cancellation limits.

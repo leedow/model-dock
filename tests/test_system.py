@@ -95,6 +95,12 @@ async def test_user_isolation_csrf_revocation(system):
             ).status_code == 403
             user_client.headers["x-csrf-token"] = login.json()["csrf_token"]
         key = (await alice.post("/api/v1/keys", json={"name": "alice", "model_ids": ids})).json()
+        key_path = f"/api/v1/keys/{key['id']}"
+        assert (await bob.patch(key_path, json={"name": "stolen"})).status_code == 404
+        assert (await client.patch(key_path, json={"name": "stolen"})).status_code == 404
+        assert (
+            await alice.patch(key_path, json={"name": "missing-csrf"}, headers={"x-csrf-token": ""})
+        ).status_code == 403
         submitted = await alice.post(
             "/v1/tasks",
             json={"model": "mock-image", "capability": "image", "parameters": {"prompt": "private"}},
@@ -110,7 +116,10 @@ async def test_user_isolation_csrf_revocation(system):
         assert all(log["username"] == "bob" for log in logs)
         headers = {"Authorization": f"Bearer {key['secret']}"}
         assert (await client.get("/api/v1/models", headers=headers)).status_code == 403
-        await alice.delete(f"/api/v1/keys/{key['id']}")
+        assert (await alice.patch(key_path, json={"name": "bearer"}, headers=headers)).status_code == 403
+        await alice.delete(key_path)
+        revoked = await alice.patch(key_path, json={"expires_at": None})
+        assert revoked.status_code == 409 and revoked.json()["error"]["code"] == "key_revoked"
         assert (await client.get("/v1/models", headers=headers)).status_code == 401
         users = (await client.get("/api/v1/users")).json()["data"]
         alice_id = next(u["id"] for u in users if u["username"] == "alice")
@@ -336,7 +345,25 @@ async def test_permissions_expiry_and_login_reset(system):
         assert (
             await user.post("/api/v1/keys", json={"name": "excess", "model_ids": [m["id"] for m in models]})
         ).status_code == 403
-        key = (await user.post("/api/v1/keys", json={"name": "valid", "model_ids": [chat["id"]]})).json()
+        expiry = time.time() + 3600
+        key = (
+            await user.post(
+                "/api/v1/keys", json={"name": "valid", "model_ids": [chat["id"]], "expires_at": expiry}
+            )
+        ).json()
+        key_path = f"/api/v1/keys/{key['id']}"
+        assert (await user.patch(key_path, json={"model_ids": [m["id"] for m in models]})).status_code == 403
+        assert (await user.patch(key_path, json={"expires_at": time.time() - 10})).status_code == 400
+        for invalid_edit in ({"model_ids": []}, {"rpm": None}, {"rpm": 0}, {"name": ""}, {"revoked": False}):
+            assert (await user.patch(key_path, json=invalid_edit)).status_code == 422
+        saved = (await user.patch(key_path, json={"name": "renamed", "rpm": 120})).json()
+        assert saved == {
+            **{field: value for field, value in key.items() if field != "secret"},
+            "name": "renamed",
+            "rpm": 120,
+        }
+        cleared = (await user.patch(key_path, json={"expires_at": None})).json()
+        assert cleared == {**saved, "expires_at": None}
         headers = {"authorization": "Bearer " + key["secret"]}
         assert len((await user.get("/v1/models", headers=headers)).json()["data"]) == 1
         await client.patch("/api/v1/users/" + created.json()["id"], json={"model_ids": []})

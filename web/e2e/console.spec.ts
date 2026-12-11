@@ -30,7 +30,9 @@ test("complete console: models, chat, media, tasks, keys, users, docs, language 
   await page.getByLabel("名称", { exact: true }).fill("browser-chat");
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(page.getByText("browser-chat", { exact: true })).toBeVisible();
-  const row = page.getByRole("row").filter({ hasText: "browser-chat" });
+  const row = page.getByRole("article").filter({
+    has: page.getByText("browser-chat", { exact: true }),
+  });
   await row.getByRole("button", { name: "加载", exact: true }).click();
   await expect(row.getByText("已就绪")).toBeVisible();
   await row.getByRole("button", { name: "卸载", exact: true }).click();
@@ -71,9 +73,24 @@ test("complete console: models, chat, media, tasks, keys, users, docs, language 
     .getByRole("link", { name: "任务中心", exact: true })
     .first()
     .click();
-  await expect(page.getByText("已完成").first()).toBeVisible();
-  await page.getByRole("button", { name: "详情", exact: true }).first().click();
-  await expect(page.getByText("任务结果", { exact: true })).toBeVisible();
+  const taskRow = page
+    .getByRole("row")
+    .filter({ hasText: "mock-image" })
+    .first();
+  await expect(taskRow.getByText("已完成", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("columnheader", { name: "耗时（含排队）" }),
+  ).toBeVisible();
+  const taskDuration = taskRow.getByRole("cell", { name: /^[\d,]+ ms$/ });
+  await expect(taskDuration).toBeVisible();
+  await taskRow.getByRole("button", { name: "详情", exact: true }).click();
+  const taskDetail = page.getByRole("dialog").filter({ hasText: "任务结果" });
+  await expect(taskDetail.getByText("耗时（含排队）")).toBeVisible();
+  await expect(
+    taskDetail.getByText((await taskDuration.innerText()).trim(), {
+      exact: false,
+    }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("link", { name: "文件管理", exact: true }).click();
   await expect(page.getByText("mock-image-1.png").first()).toBeVisible();
@@ -89,9 +106,31 @@ test("complete console: models, chat, media, tasks, keys, users, docs, language 
     .click();
   await expect(page.getByText("请立即保存你的 API Key")).toBeVisible();
   await page.getByRole("button", { name: "关闭", exact: true }).click();
-  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  const keyRow = page.getByRole("row").filter({ hasText: "browser-key" });
+  const maskedKey = await keyRow.locator("code").textContent();
+  await keyRow.getByRole("button", { name: "编辑 API Key" }).click();
+  const keyEditor = page.getByRole("dialog", { name: "编辑 API Key" });
+  await expect(keyEditor.getByLabel("Key 名称")).toHaveValue("browser-key");
+  await expect(keyEditor.getByText("mock-chat", { exact: true })).toBeVisible();
+  await keyEditor.getByLabel("模型权限").click();
+  await page
+    .locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .getByText("mock-asr", { exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  await keyEditor.getByLabel("每分钟请求上限").fill("90");
+  await keyEditor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(keyEditor).toBeHidden();
+  await expect(keyRow).toContainText("mock-asr");
+  await expect(keyRow).toContainText("mock-chat");
+  await expect(keyRow).toContainText("90");
+  await expect(keyRow.locator("code")).toHaveText(maskedKey!);
+  await keyRow.getByRole("button", { name: "撤销", exact: true }).click();
   await page.getByRole("button", { name: /确\s*定/ }).click();
   await expect(page.getByText("已撤销", { exact: true })).toBeVisible();
+  await expect(
+    keyRow.getByRole("button", { name: "编辑 API Key" }),
+  ).toBeDisabled();
   await page.getByRole("link", { name: "用户管理", exact: true }).click();
   await page.getByRole("button", { name: "添加用户", exact: true }).click();
   await page.getByLabel("用户名", { exact: true }).fill("browser-user");

@@ -50,6 +50,7 @@ import { useTranslation } from "react-i18next";
 import { useAuth } from "./hooks";
 import { OverviewPage } from "./pages/Overview";
 import { ModelsPage } from "./pages/Models";
+import { AdaptersPage } from "./pages/Adapters";
 import { PlaygroundPage } from "./pages/Playground";
 import {
   FilesPage,
@@ -80,6 +81,11 @@ const navigation = [
   { key: "files", path: "/files", icon: <FileOutlined aria-hidden="true" /> },
   { key: "keys", path: "/keys", icon: <KeyOutlined aria-hidden="true" /> },
   { key: "logs", path: "/logs", icon: <DatabaseOutlined aria-hidden="true" /> },
+  {
+    key: "adapters",
+    path: "/adapters",
+    icon: <ApiOutlined aria-hidden="true" />,
+  },
   {
     key: "providers",
     path: "/providers",
@@ -328,6 +334,7 @@ function Shell() {
               }
             />
             <Route path="/models" element={<ModelsPage />} />
+            <Route path="/adapters" element={<AdaptersPage />} />
             <Route path="/playground" element={<PlaygroundPage />} />
             <Route path="/tasks" element={<TasksPage />} />
             <Route path="/files" element={<FilesPage />} />

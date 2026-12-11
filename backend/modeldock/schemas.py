@@ -1,8 +1,26 @@
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+from unicodedata import name as unicode_name
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-Capability = Literal["chat", "image", "tts", "asr", "video", "subtitle"]
+Capability = Literal["chat", "image", "tts", "asr", "pronunciation", "video", "subtitle"]
+
+
+def han_reference(value: str) -> str:
+    if any(
+        character != "〇"
+        and not unicode_name(character, "").startswith(
+            ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-")
+        )
+        for character in value
+    ):
+        raise ValueError("Enter 1–32 Han characters")
+    return value
+
+
+ReferenceText = Annotated[
+    str, Field(min_length=1, max_length=32, description="Han characters"), AfterValidator(han_reference)
+]
 
 
 class StrictInput(BaseModel):
@@ -33,13 +51,14 @@ class UserUpdate(StrictInput):
 
 
 class ModelInput(StrictInput):
+    description: str = Field(default="", max_length=1000)
     name: str = Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$")
     capability: Capability
     adapter: str
     enabled: bool = False
     config: dict[str, Any] = Field(default_factory=dict)
     provider_connection_id: str | None = None
-    device: Literal["virtual:0", "cpu"] = "virtual:0"
+    device: str = Field(default="virtual:0", pattern=r"^(cpu|virtual:0|cuda:(0|[1-9][0-9]{0,2}))$")
     memory_mb: int = Field(default=1024, ge=0, le=1048576)
     concurrency: int = Field(default=1, ge=1, le=32)
     timeout_seconds: int = Field(default=120, ge=1, le=3600)
@@ -47,6 +66,8 @@ class ModelInput(StrictInput):
 
     @model_validator(mode="after")
     def speech_device(self) -> "ModelInput":
+        if self.adapter == "local.pronunciada.pronunciation" and self.device != "cpu":
+            raise ValueError("Pronunciada requires the cpu device")
         if (
             self.adapter
             in {
@@ -55,9 +76,25 @@ class ModelInput(StrictInput):
                 "local.faster_whisper.asr",
                 "local.kokoro.tts",
             }
-            and self.device != "cpu"
+            and self.device == "virtual:0"
         ):
-            raise ValueError("Local speech adapters currently require device=cpu")
+            raise ValueError("Local speech adapters require cpu or cuda:N")
+        if self.device.startswith("cuda:"):
+            if self.adapter not in {
+                "local.sensevoice.asr",
+                "local.paraformer.asr",
+                "local.faster_whisper.asr",
+                "local.kokoro.tts",
+            }:
+                raise ValueError("CUDA is supported only by local speech adapters")
+            if self.memory_mb == 0:
+                raise ValueError("CUDA models require a positive memory_mb budget")
+        if (
+            self.adapter == "local.faster_whisper.asr"
+            and self.device == "cpu"
+            and self.config.get("compute_type") in {"float16", "int8_float16"}
+        ):
+            raise ValueError("float16 compute types require CUDA")
         return self
 
 
@@ -65,7 +102,31 @@ class KeyInput(StrictInput):
     name: str = Field(min_length=1, max_length=80)
     model_ids: list[str] = Field(min_length=1)
     rpm: int = Field(default=60, ge=1, le=10000)
-    expires_at: float | None = None
+    expires_at: Annotated[float, Field(allow_inf_nan=False)] | None = None
+
+
+class KeyUpdate(StrictInput):
+    name: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    model_ids: Annotated[list[str], Field(min_length=1)] | None = None
+    rpm: Annotated[int, Field(ge=1, le=10000)] | None = None
+    expires_at: Annotated[float, Field(allow_inf_nan=False)] | None = None
+
+    @model_validator(mode="after")
+    def reject_null_fields(self) -> "KeyUpdate":
+        if any(getattr(self, field) is None for field in self.model_fields_set - {"expires_at"}):
+            raise ValueError("Only expires_at can be null")
+        return self
+
+
+class KeyPublic(BaseModel):
+    id: str
+    name: str
+    prefix: str
+    model_ids: list[str]
+    rpm: int
+    expires_at: float | None
+    revoked: bool
+    created_at: float
 
 
 class Message(StrictInput):
@@ -130,6 +191,11 @@ class ASRParams(StrictInput):
     response_format: Literal["json", "text"] = "json"
 
 
+class PronunciationParams(StrictInput):
+    file_id: str = Field(min_length=1, max_length=64)
+    reference_text: ReferenceText
+
+
 class ImageTaskParams(ImageInput):
     operation: Literal["generate", "edit"] = "generate"
     image_file_id: str | None = None
@@ -158,7 +224,7 @@ class SubtitleParams(StrictInput):
 
 class TaskInput(StrictInput):
     model: str
-    capability: Literal["image", "tts", "asr", "video", "subtitle"]
+    capability: Literal["image", "tts", "asr", "pronunciation", "video", "subtitle"]
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -226,13 +292,42 @@ class FileList(BaseModel):
     total: int
 
 
+PronunciationScore = Annotated[float, Field(ge=0, le=1)]
+MandarinTone = Annotated[int, Field(ge=1, le=5)]
+
+
+class PronunciationSyllable(BaseModel):
+    text: str
+    expected_tone: MandarinTone | None
+    heard_tone: MandarinTone | None
+    tone_score: PronunciationScore | None
+
+
+class PronunciationWord(BaseModel):
+    text: str
+    score: PronunciationScore
+    sounds_score: PronunciationScore | None
+    omitted: bool
+    syllables: list[PronunciationSyllable]
+
+
+class PronunciationOutput(BaseModel):
+    engine: Literal["pronunciada"] = "pronunciada"
+    mock: Literal[False] = False
+    reference_text: ReferenceText
+    score: PronunciationScore | None
+    retry_recommended: bool
+    audio_issues: list[str]
+    words: list[PronunciationWord]
+
+
 class TaskOutput(BaseModel):
     id: str
     model: str
     capability: Capability
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
     progress: int
-    result: dict[str, Any] | None
+    result: PronunciationOutput | dict[str, Any] | None
     error: ErrorDetail | None
     cancel_requested: bool
     created_at: float

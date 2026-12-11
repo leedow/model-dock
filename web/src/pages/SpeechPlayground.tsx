@@ -11,36 +11,47 @@ import {
   Upload,
 } from "antd";
 import { useTranslation } from "react-i18next";
+import { AudioRecorder } from "../AudioRecorder";
 import { api, json } from "../api";
 import { FilePreview, Status } from "../components";
-import type { Model, StoredFile, Task } from "../types";
+import type { Model, PronunciationResult, StoredFile, Task } from "../types";
 
 export function SpeechPlayground({
   model,
   models,
   onModelChange,
+  onRecordingChange,
 }: {
   model: Model;
   models: Model[];
   onModelChange: (name: string) => void;
+  onRecordingChange: (active: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [form] = Form.useForm();
+  const language = Form.useWatch("language", form) as string | undefined;
+  const [recording, setRecording] = useState(false);
+  const [transcript, setTranscript] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [task, setTask] = useState<Task | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const pronunciation = model.capability === "pronunciation";
+  const needsAudio = pronunciation || model.capability === "asr";
   const active = task && ["queued", "running"].includes(task.status);
   const local = model.adapter.startsWith("local.");
+  const cosy = model.adapter === "cosyvoice.tts";
   const zip = model.adapter === "zipvoice.tts";
   const configuredVoices = model.config.voices;
   const voices = Array.isArray(configuredVoices)
-    ? (configuredVoices as string[])
+    ? configuredVoices.length
+      ? (configuredVoices as string[])
+      : ["alloy"]
     : configuredVoices && typeof configuredVoices === "object"
       ? Object.keys(configuredVoices)
       : model.adapter === "edge.tts"
         ? ["zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural"]
-        : zip
+        : zip || cosy
           ? ["alloy"]
           : ["zf_001"];
   useEffect(() => {
@@ -64,9 +75,10 @@ export function SpeechPlayground({
     setBusy(true);
     setError("");
     setTask(null);
+    setTranscript("");
     try {
       let parameters = values;
-      if (model.capability === "asr") {
+      if (needsAudio) {
         if (!file) throw new Error(t("uploadHint"));
         const body = new FormData();
         body.append("file", file);
@@ -99,42 +111,86 @@ export function SpeechPlayground({
         <Select
           aria-label={t("selectModel")}
           value={model.name}
-          disabled={busy || !!active}
+          disabled={busy || !!active || recording}
           onChange={onModelChange}
           style={{ width: "100%", marginBottom: 20 }}
           options={models.map((m) => ({ value: m.name, label: m.name }))}
         />
+        {needsAudio && (
+          <AudioRecorder
+            model={pronunciation ? undefined : model.name}
+            file={file}
+            language={language}
+            disabled={busy || !!active}
+            onFile={(value) => {
+              setFile(value);
+              if (pronunciation) {
+                setTask(null);
+                setError("");
+              }
+            }}
+            onTranscript={(text) => {
+              setTranscript(text);
+              setTask(null);
+              setError("");
+            }}
+            onActiveChange={(value) => {
+              setRecording(value);
+              onRecordingChange(value);
+            }}
+          />
+        )}
         <Form
           name={"speech-playground-" + model.id}
           form={form}
           layout="vertical"
           onFinish={submit}
-          disabled={busy || !!active}
+          disabled={busy || !!active || recording}
         >
-          {model.capability === "asr" ? (
+          {needsAudio ? (
             <>
               <Upload
                 accept=".wav,audio/wav"
                 maxCount={1}
+                disabled={busy || !!active || recording}
+                fileList={file ? [{ uid: "asr-input", name: file.name }] : []}
                 beforeUpload={(value) => {
                   setFile(value);
+                  if (pronunciation) setTask(null);
                   return false;
                 }}
                 onRemove={() => setFile(null)}
               >
                 <Button>{t("uploadHint")}</Button>
               </Upload>
-              <Form.Item name="language" label={t("language")}>
-                <Select
-                  allowClear
-                  options={(model.adapter.includes("paraformer")
-                    ? ["zh"]
-                    : model.adapter.includes("sensevoice")
-                      ? ["auto", "zh", "en", "ja", "ko", "yue"]
-                      : ["zh", "en", "ja", "ko", "yue"]
-                  ).map((value) => ({ value, label: value }))}
-                />
-              </Form.Item>
+              {pronunciation ? (
+                <Form.Item
+                  name="reference_text"
+                  label={t("pronunciationReference")}
+                  rules={[
+                    { required: true, message: t("required") },
+                    {
+                      pattern:
+                        /^[\p{Unified_Ideograph}\uF900-\uFAFF\u{2F800}-\u{2FA1D}〇]{1,32}$/u,
+                      message: t("pronunciationReferenceInvalid"),
+                    },
+                  ]}
+                >
+                  <Input placeholder="妈" />
+                </Form.Item>
+              ) : (
+                <Form.Item name="language" label={t("language")}>
+                  <Select
+                    allowClear
+                    options={(model.adapter.includes("paraformer")
+                      ? ["zh"]
+                      : model.adapter.includes("sensevoice")
+                        ? ["auto", "zh", "en", "ja", "ko", "yue"]
+                        : ["zh", "en", "ja", "ko", "yue"]
+                    ).map((value) => ({ value, label: value }))}
+                  />
+                </Form.Item>
+              )}
             </>
           ) : (
             <>
@@ -153,7 +209,10 @@ export function SpeechPlayground({
                 <Select
                   options={voices.map((value) => ({
                     value,
-                    label: zip ? t("referenceVoice") : value,
+                    label:
+                      zip || (cosy && value === "alloy")
+                        ? t("referenceVoice")
+                        : value,
                   }))}
                 />
               </Form.Item>
@@ -169,7 +228,7 @@ export function SpeechPlayground({
                   ).map((value) => ({ value, label: value }))}
                 />
               </Form.Item>
-              {!zip && (
+              {!zip && !cosy && (
                 <Form.Item name="speed" label={t("speed")} initialValue={1}>
                   <InputNumber min={0.25} max={4} step={0.25} />
                 </Form.Item>
@@ -180,9 +239,9 @@ export function SpeechPlayground({
             type="primary"
             htmlType="submit"
             loading={busy}
-            disabled={!!active || (model.capability === "asr" && !file)}
+            disabled={recording || !!active || (needsAudio && !file)}
           >
-            {t("submitTask")}
+            {t(pronunciation ? "pronunciationAssess" : "submitTask")}
           </Button>
         </Form>
       </Card>
@@ -190,14 +249,24 @@ export function SpeechPlayground({
         <Alert
           type="info"
           message={t(
-            local
-              ? "localSpeechNotice"
-              : model.adapter === "edge.tts"
-                ? "edgeSpeechNotice"
-                : "zipSpeechNotice",
+            pronunciation
+              ? "pronunciationNotice"
+              : local
+                ? "localSpeechNotice"
+                : cosy
+                  ? "cosySpeechNotice"
+                  : model.adapter === "edge.tts"
+                    ? "edgeSpeechNotice"
+                    : "zipSpeechNotice",
+            { device: model.device === "cpu" ? "CPU" : model.device },
           )}
         />
         {error && <Alert type="error" message={error} />}
+        {transcript && (
+          <p className="transcript" aria-live="polite">
+            {transcript}
+          </p>
+        )}
         {task && (
           <Space direction="vertical" style={{ width: "100%", marginTop: 16 }}>
             <Status value={task.status} />
@@ -205,6 +274,11 @@ export function SpeechPlayground({
             {task.error && <Alert type="error" message={task.error.message} />}
             {typeof task.result?.text === "string" && (
               <p className="transcript">{task.result.text}</p>
+            )}
+            {task.result?.engine === "pronunciada" && (
+              <PronunciationAssessment
+                result={task.result as PronunciationResult}
+              />
             )}
             {((task.result?.files as StoredFile[]) || []).map((output) => (
               <FilePreview key={output.id} file={output} />
@@ -223,6 +297,53 @@ export function SpeechPlayground({
           </Space>
         )}
       </Card>
+    </div>
+  );
+}
+
+function PronunciationAssessment({ result }: { result: PronunciationResult }) {
+  const { t, i18n } = useTranslation();
+  const format = new Intl.NumberFormat(i18n.resolvedLanguage, {
+    style: "percent",
+  });
+  const score = (value: number | null) =>
+    value === null ? "—" : format.format(value);
+  const tone = (value: number | null) =>
+    value === null ? "—" : t(`pronunciationTone${value}`);
+  if (result.retry_recommended) {
+    return <Alert type="warning" showIcon message={t("pronunciationRetry")} />;
+  }
+  return (
+    <div aria-live="polite">
+      <p>
+        <strong>{result.reference_text}</strong> ·{" "}
+        {t("pronunciationOverall", { score: score(result.score) })}
+      </p>
+      <ul>
+        {result.words
+          .flatMap((word) =>
+            word.syllables.map((syllable) => ({ word, syllable })),
+          )
+          .map(({ word, syllable }, index) => (
+            <li key={index}>
+              <strong>{syllable.text || word.text}</strong>
+              {" · "}
+              {word.omitted
+                ? t("pronunciationOmitted")
+                : t("pronunciationToneResult", {
+                    expected: tone(syllable.expected_tone),
+                    heard: tone(syllable.heard_tone),
+                    score: score(syllable.tone_score),
+                  })}
+              {!word.omitted &&
+                syllable.expected_tone !== null &&
+                syllable.heard_tone !== null &&
+                syllable.expected_tone !== syllable.heard_tone && (
+                  <div>{t("pronunciationToneMismatch")}</div>
+                )}
+            </li>
+          ))}
+      </ul>
     </div>
   );
 }

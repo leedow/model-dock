@@ -26,13 +26,26 @@ dependencies = [
 speech-edge = ["edge-tts==7.3.1"]
 speech-asr = ["funasr==1.2.7", "faster-whisper==1.2.1", "torch==2.8.0", "torchaudio==2.8.0", "numpy==1.26.4", "scipy==1.15.3", "modelscope==1.31.0"]
 speech-tts = ["kokoro==0.9.4", "misaki[zh]==0.9.4", "torch==2.8.0", "numpy==1.26.4", "transformers==4.51.3"]
+speech-pronunciation = ["pronunciada[zh]==1.1.0"]
+mcp = ["mcp==1.30.0"]
 dev = ["pytest==8.3.5", "pytest-asyncio==0.26.0", "fakeredis[lua]==2.28.1", "ruff==0.11.7", "mypy==1.15.0", "openai==1.75.0"]
 [project.scripts]
 modeldock-api = "modeldock.main:run"
 modeldock-worker = "modeldock.worker:run"
 modeldock-init = "modeldock.bootstrap:run"
+modeldock-mcp = "modeldock.mcp_server:run"
 [tool.hatch.build.targets.wheel]
 packages = ["backend/modeldock"]
+[tool.hatch.build.targets.wheel.force-include]
+"docs/AI_INTEGRATION.md" = "modeldock/_documentation/agent.md"
+"docs/INTEGRATION.md" = "modeldock/_documentation/integration.md"
+"docs/API.md" = "modeldock/_documentation/api.md"
+"docs/TASKS.md" = "modeldock/_documentation/tasks.md"
+"docs/ADAPTERS.md" = "modeldock/_documentation/adapters.md"
+"docs/PROVIDERS.md" = "modeldock/_documentation/providers.md"
+"docs/SPEECH.md" = "modeldock/_documentation/speech.md"
+"docs/MCP.md" = "modeldock/_documentation/mcp.md"
+"examples/integration_flow.py" = "modeldock/_documentation/examples/integration_flow.py"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

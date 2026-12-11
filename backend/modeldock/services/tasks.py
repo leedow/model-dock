@@ -1,3 +1,4 @@
+import asyncio
 import time
 from typing import Any
 
@@ -7,7 +8,7 @@ from modeldock.adapters import REGISTRY
 from modeldock.entities import CallLog, Model, Outbox, StoredFile, Task, User, uid
 from modeldock.errors import DockError
 from modeldock.security import Principal
-from modeldock.services.files import input_file_ids, validate_audio
+from modeldock.services.files import input_file_ids, validate_audio, validate_pronunciation_audio
 from modeldock.services.providers import adapter_config, lock_model
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -74,9 +75,11 @@ async def create_task(
                 raise DockError("Parameter is not supported by this operation", "unsupported_parameter")
         if payload.get("audio_end") is not None and payload["audio_end"] <= payload.get("audio_start", 0):
             raise DockError("Audio end must be after start", "validation_error", 422)
-        permitted_files = set(required) | (
-            {"file_id", "text_file_id"} if capability in {"asr", "subtitle"} else set()
-        )
+        permitted_files = set(required) | {
+            "asr": {"file_id", "text_file_id"},
+            "pronunciation": {"file_id"},
+            "subtitle": {"file_id", "text_file_id"},
+        }.get(capability, set())
         for key, value in payload.items():
             if key.endswith("file_id") and value and key not in permitted_files:
                 raise DockError(
@@ -101,6 +104,10 @@ async def create_task(
                 raise DockError("Input file has the wrong media type", "invalid_media")
             if capability == "asr":
                 validate_audio(await state.storage.read(file.id))
+            if capability == "pronunciation":
+                if file.media_type != "audio/wav":
+                    raise DockError("Pronunciation assessment requires PCM WAV", "invalid_audio")
+                await asyncio.to_thread(validate_pronunciation_audio, state.storage.path(file.id))
         task = Task(
             id=uid(),
             user_id=principal.user_id,

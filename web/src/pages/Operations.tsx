@@ -1,4 +1,5 @@
 import { useState } from "react";
+import dayjs, { type Dayjs } from "dayjs";
 import {
   Alert,
   Button,
@@ -42,32 +43,53 @@ import {
 import { useAction, useRows } from "../hooks";
 import type { CallLog, Key, Model, StoredFile, Task, User } from "../types";
 
+interface KeyFormValues {
+  name: string;
+  model_ids: string[];
+  rpm: number;
+  expires_at?: Dayjs | null;
+}
+
 export function KeysPage() {
   const { t } = useTranslation();
   const query = useRows<Key>("/api/v1/keys");
   const models = useRows<Model>("/api/v1/models");
-  const [open, setOpen] = useState(false),
+  const [editor, setEditor] = useState<Key | "create" | null>(null),
     [secret, setSecret] = useState("");
-  const [form] = Form.useForm();
+  const [form] = Form.useForm<KeyFormValues>();
+  const editing = editor === "create" ? null : editor;
+  const modelOptions = models.data?.data.map((m) => ({
+    value: m.id,
+    label: m.name,
+  }));
   const save = useAction(
-    async (values: any) => {
-      const result = await api<Key>(
+    async (values: KeyFormValues) => {
+      const body = {
+        name: values.name,
+        model_ids: values.model_ids,
+        rpm: values.rpm,
+        expires_at: values.expires_at
+          ? values.expires_at.valueOf() / 1000
+          : null,
+      };
+      if (editing) {
+        const fields = ["name", "model_ids", "rpm", "expires_at"] as const;
+        const changes = Object.fromEntries(
+          fields
+            .filter((field) => form.isFieldTouched(field))
+            .map((field) => [field, body[field]]),
+        );
+        await api(`/api/v1/keys/${editing.id}`, json("PATCH", changes));
+        return;
+      }
+      const result = await api<{ secret: string }>(
         "/api/v1/keys",
-        json("POST", {
-          name: values.name,
-          model_ids: values.model_ids,
-          rpm: values.rpm,
-          expires_at: values.expires_at ? values.expires_at.unix() : null,
-        }),
+        json("POST", body),
       );
-      setSecret(result.secret!);
+      setSecret(result.secret);
       // Keep the one-time secret out of the mutation result cache.
-      return undefined;
     },
-    () => {
-      setOpen(false);
-      form.resetFields();
-    },
+    () => setEditor(null),
   );
   const revoke = useAction((id: string) =>
     api("/api/v1/keys/" + id, json("DELETE")),
@@ -81,13 +103,15 @@ export function KeysPage() {
           <Button
             type="primary"
             icon={<PlusOutlined aria-hidden="true" />}
-            onClick={() => setOpen(true)}
+            disabled={!models.data}
+            onClick={() => setEditor("create")}
           >
             {t("createKey")}
           </Button>
         }
       />
       <QueryError error={query.error} />
+      <QueryError error={models.error} />
       <Card className="table-card">
         <Table
           rowKey="id"
@@ -152,33 +176,62 @@ export function KeysPage() {
             {
               title: t("actions"),
               render: (_, key: Key) => (
-                <Popconfirm
-                  title={t("confirmAction")}
-                  onConfirm={() => revoke.mutate(key.id)}
-                >
-                  <Button type="text" danger disabled={key.revoked}>
-                    {t("revoke")}
+                <Space wrap>
+                  <Button
+                    type="link"
+                    disabled={key.revoked || !models.data}
+                    onClick={() => setEditor(key)}
+                  >
+                    {t("editKey")}
                   </Button>
-                </Popconfirm>
+                  <Popconfirm
+                    title={t("confirmAction")}
+                    onConfirm={() => revoke.mutate(key.id)}
+                  >
+                    <Button type="text" danger disabled={key.revoked}>
+                      {t("revoke")}
+                    </Button>
+                  </Popconfirm>
+                </Space>
               ),
             },
           ]}
         />
       </Card>
       <Modal
-        title={t("createKey")}
-        open={open}
-        onCancel={() => setOpen(false)}
+        title={t(editing ? "editKey" : "createKey")}
+        open={editor !== null}
+        onCancel={() => {
+          if (!save.isPending) setEditor(null);
+        }}
         onOk={() => form.submit()}
+        okText={editing ? t("save") : undefined}
         confirmLoading={save.isPending}
         destroyOnClose
       >
         <Form
           layout="vertical"
-          name="key-create"
+          key={editing?.id ?? "create"}
+          name={editing ? "key-edit" : "key-create"}
           form={form}
-          initialValues={{ rpm: 60 }}
-          onFinish={(values) => save.mutate(values)}
+          clearOnDestroy
+          disabled={save.isPending}
+          initialValues={
+            editing
+              ? {
+                  name: editing.name,
+                  model_ids: editing.model_ids.filter((id) =>
+                    modelOptions?.some((option) => option.value === id),
+                  ),
+                  rpm: editing.rpm,
+                  expires_at:
+                    editing.expires_at === null
+                      ? null
+                      : dayjs(editing.expires_at * 1000),
+                }
+              : { rpm: 60 }
+          }
+          onFinish={(values: KeyFormValues) => save.mutate(values)}
         >
           <Form.Item
             name="name"
@@ -190,18 +243,21 @@ export function KeysPage() {
           <Form.Item
             name="model_ids"
             label={t("modelAccess")}
+            rules={[
+              (instance) => ({
+                required: !editing || instance.isFieldTouched("model_ids"),
+                message: t("required"),
+              }),
+            ]}
+          >
+            <Select mode="multiple" options={modelOptions} />
+          </Form.Item>
+          <Form.Item
+            name="rpm"
+            label={t("rpm")}
             rules={[{ required: true, message: t("required") }]}
           >
-            <Select
-              mode="multiple"
-              options={models.data?.data.map((m) => ({
-                value: m.id,
-                label: m.name,
-              }))}
-            />
-          </Form.Item>
-          <Form.Item name="rpm" label={t("rpm")}>
-            <InputNumber min={1} max={10000} />
+            <InputNumber min={1} max={10000} precision={0} />
           </Form.Item>
           <Form.Item name="expires_at" label={t("expires")}>
             <DatePicker showTime placeholder={t("never")} />
@@ -228,6 +284,12 @@ export function KeysPage() {
       </Modal>
     </>
   );
+}
+
+function formatTaskDuration(task: Task) {
+  if (task.finished_at == null) return "—";
+  const milliseconds = Math.trunc((task.finished_at - task.created_at) * 1000);
+  return `${milliseconds.toLocaleString()} ms`;
 }
 
 export function TasksPage() {
@@ -331,6 +393,10 @@ export function TasksPage() {
             },
             { title: t("time"), dataIndex: "created_at", render: formatDate },
             {
+              title: t("taskDuration"),
+              render: (_, task: Task) => formatTaskDuration(task),
+            },
+            {
               title: t("actions"),
               render: (_, task: Task) => (
                 <Space size={0}>
@@ -401,6 +467,10 @@ export function TasksPage() {
               <div>
                 <span>{t("created")}</span>
                 {formatDate(current.created_at)}
+              </div>
+              <div>
+                <span>{t("taskDuration")}</span>
+                {formatTaskDuration(current)}
               </div>
             </div>
             {current.error && (

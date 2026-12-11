@@ -1,4 +1,4 @@
-"""Private JSON-lines subprocess for blocking CPU speech engines, with networking disabled.
+"""Private JSON-lines subprocess for CPU/CUDA speech engines, with networking disabled.
 
 Only speech.LocalSpeechAdapter launches this module. No model framework is imported
 by the API/registry. stdout is reserved for IPC; library output is discarded.
@@ -9,11 +9,16 @@ import io
 import json
 import math
 import os
+import signal
 import socket
 import sys
 import wave
 from pathlib import Path
 from typing import Any
+
+from modeldock.adapters.speech import PRONUNCIADA_MODEL, PRONUNCIADA_WEIGHTS
+from modeldock.errors import DockError
+from modeldock.services.files import validate_pronunciation_audio
 
 
 def deny_network(*args: Any, **kwargs: Any) -> Any:
@@ -54,17 +59,96 @@ def samples(path: str) -> Any:
     return data.astype(np.float32)
 
 
+def load_pronunciada(root: Path, ncpu: int, precision: str = "int8") -> Any:
+    from pronunciada import Scorer
+    from pronunciada.acoustic import model_cached, union_model_path
+
+    name = PRONUNCIADA_MODEL
+    os.environ["PRONUNCIADA_CACHE"] = str(root)
+    os.environ["PRONUNCIADA_KEEP_DOWNLOAD"] = "1"
+    os.environ.pop("PRONUNCIADA_BACKBONE", None)
+    local_file(root, f"models/{name}/tokens.txt")
+    plain = Path(f"models/{name}/{PRONUNCIADA_WEIGHTS[precision]}")
+    cached = plain if (root / plain).is_file() else Path(union_model_path(name, precision, str(root)))
+    local_file(root, str(cached))
+    if not model_cached(name, precision, str(root)):
+        raise FileNotFoundError
+    return Scorer("zh", model=name, precision=precision, threads=ncpu, cache_size=1)
+
+
+def assess_pronunciation(scorer: Any, path: str, reference_text: str) -> dict[str, Any]:
+    duration = validate_pronunciation_audio(Path(path))
+    if duration < 0.25:
+        return {
+            "reference_text": reference_text,
+            "retry_recommended": True,
+            "audio_issues": ["too_short"],
+            "score": None,
+            "words": [],
+        }
+    reference = scorer.g2p(reference_text)
+    if not reference.phones:
+        raise DockError("Unscorable pronunciation reference", "invalid_reference", 422)
+    result = scorer.score(path, reference)
+    audio = result.audio or {}
+    issues = audio.get("issues", [])
+    if audio and len(reference.syllables) == 1:
+        from pronunciada.quality import issues as audio_quality_issues
+
+        # The upstream sentence defaults require 300 ms of speech and a minimum
+        # speech fraction. A single syllable can be shorter, with recording padding.
+        issues = audio_quality_issues(audio, {"min_speech_s": 0.12, "speech_share": 0.0})
+    retry = bool(issues)
+    return {
+        "reference_text": reference_text,
+        "retry_recommended": retry,
+        "audio_issues": issues,
+        "score": None if retry else result.prob,
+        "words": []
+        if retry
+        else [
+            {
+                "text": word.text,
+                "score": word.prob,
+                "sounds_score": word.sounds_prob,
+                "omitted": word.omitted,
+                "syllables": [
+                    {
+                        "text": syllable.text,
+                        "expected_tone": syllable.tone_expected,
+                        "heard_tone": syllable.tone_heard,
+                        "tone_score": syllable.tone_prob,
+                    }
+                    for syllable in word.syllables
+                ],
+            }
+            for word in result.words
+        ],
+    }
+
+
 class SpeechEngine:
-    def __init__(self, engine: str, config: dict[str, Any], root: Path):
+    def __init__(self, engine: str, config: dict[str, Any], root: Path, device: str = "cpu"):
         self.engine, self.config, self.root = engine, config, root
-        if engine in {"sensevoice", "paraformer"}:
+        if device != "cpu":
+            import torch
+
+            if not device.startswith("cuda:") or not torch.cuda.is_available():
+                raise DockError("CUDA device unavailable", "gpu_unavailable", 503)
+            index = int(device.split(":")[1])
+            if index >= torch.cuda.device_count():
+                raise DockError("CUDA device unavailable", "gpu_unavailable", 503)
+            torch.cuda.set_device(index)
+        if engine == "pronunciada":
+            self.model = load_pronunciada(root, config["ncpu"], config["precision"])
+        elif engine in {"sensevoice", "paraformer"}:
             local_file(root, "model.pt")
             local_file(root, "config.yaml")
             from funasr import AutoModel
 
             self.model = AutoModel(
                 model=str(root),
-                device="cpu",
+                device=device,
                 ncpu=config["ncpu"],
                 disable_update=True,
                 trust_remote_code=False,
@@ -75,11 +159,18 @@ class SpeechEngine:
             local_file(root, "model.bin")
             local_file(root, "config.json")
             local_file(root, "tokenizer.json")
+            from ctranslate2 import get_supported_compute_types
             from faster_whisper import WhisperModel
+
+            backend = "cpu" if device == "cpu" else "cuda"
+            index = 0 if device == "cpu" else int(device.split(":")[1])
+            if config["compute_type"] not in get_supported_compute_types(backend, index):
+                raise DockError("Unsupported compute type for device", "unsupported_compute_type", 503)
 
             self.model = WhisperModel(
                 str(root),
-                device="cpu",
+                device=backend,
+                device_index=index,
                 compute_type=config["compute_type"],
                 cpu_threads=config["ncpu"],
                 local_files_only=True,
@@ -95,17 +186,19 @@ class SpeechEngine:
             torch.set_num_threads(config["ncpu"])
             self.model = (
                 KModel(repo_id=config["repo_id"], config=str(settings), model=str(checkpoint))
-                .to("cpu")
+                .to(device)
                 .eval()
             )
             self.pipeline = KPipeline(
-                lang_code=config["lang_code"], repo_id=config["repo_id"], model=self.model, device="cpu"
+                lang_code=config["lang_code"], repo_id=config["repo_id"], model=self.model, device=device
             )
         else:
             raise ValueError("Unknown local speech engine")
 
     def infer(self, request: dict[str, Any]) -> dict[str, Any]:
         payload, config = request["payload"], self.config
+        if self.engine == "pronunciada":
+            return assess_pronunciation(self.model, request["audio_path"], payload["reference_text"])
         if self.engine == "kokoro":
             import numpy as np
 
@@ -174,6 +267,16 @@ class SpeechEngine:
 
 
 def run() -> None:
+    # Linux sends SIGKILL if the owning Worker exits, including a hard crash.
+    # The second parent check closes the exit-before-prctl race.
+    if sys.platform == "linux" and "MODELDock_ENGINE_PARENT_PID" in os.environ:
+        import ctypes
+
+        parent = int(os.environ["MODELDock_ENGINE_PARENT_PID"])
+        if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
+            raise RuntimeError("Cannot bind engine lifetime to Worker")
+        if os.getppid() != parent:
+            os._exit(1)
     # Isolate both Python prints and native library writes, including input text logs.
     protocol = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
     with open(os.devnull, "w") as sink:
@@ -186,7 +289,12 @@ def run() -> None:
         socket.create_connection = deny_network
         try:
             initial = json.loads(sys.stdin.readline())
-            engine = SpeechEngine(initial["engine"], initial["config"], Path(initial["model_path"]).resolve())
+            engine = SpeechEngine(
+                initial["engine"],
+                initial["config"],
+                Path(initial["model_path"]).resolve(),
+                initial.get("device", "cpu"),
+            )
             protocol.write('{"ready":true}\n')
             for line in sys.stdin:
                 result = engine.infer(json.loads(line))
@@ -195,8 +303,14 @@ def run() -> None:
             protocol.write('{"error":"speech_dependencies_missing"}\n')
         except FileNotFoundError:
             protocol.write('{"error":"model_files_missing"}\n')
+        except DockError as exc:
+            protocol.write(json.dumps({"error": exc.error["code"]}) + "\n")
         except Exception:
-            protocol.write('{"error":"speech_engine_error"}\n')
+            # Avoid importing Torch in CPU-only installations just to classify an error.
+            torch_module = sys.modules.get("torch")
+            oom = getattr(getattr(torch_module, "cuda", None), "OutOfMemoryError", ())
+            code = "resource_exhausted" if isinstance(sys.exception(), oom) else "speech_engine_error"
+            protocol.write(json.dumps({"error": code}) + "\n")
 
 
 if __name__ == "__main__":

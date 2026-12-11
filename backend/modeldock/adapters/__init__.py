@@ -3,6 +3,8 @@ from typing import Any
 from pydantic import BaseModel
 
 from modeldock.adapters.base import BaseAdapter
+from modeldock.adapters.cosyvoice import CosyVoiceAdapter
+from modeldock.adapters.descriptions import adapter_descriptions
 from modeldock.adapters.edge_speech import EdgeTTSAdapter
 from modeldock.adapters.mock import MockASRAdapter, MockChatAdapter, MockImageAdapter, MockTTSAdapter
 from modeldock.adapters.remote import (
@@ -22,16 +24,19 @@ from modeldock.adapters.speech import (
     FasterWhisperAdapter,
     KokoroAdapter,
     ParaformerAdapter,
+    PronunciadaAdapter,
     SenseVoiceAdapter,
     ZipVoiceAdapter,
 )
 from modeldock.errors import DockError
 
 REGISTRY: dict[str, type[BaseAdapter]] = {
+    "cosyvoice.tts": CosyVoiceAdapter,
     "edge.tts": EdgeTTSAdapter,
     "local.sensevoice.asr": SenseVoiceAdapter,
     "local.paraformer.asr": ParaformerAdapter,
     "local.faster_whisper.asr": FasterWhisperAdapter,
+    "local.pronunciada.pronunciation": PronunciadaAdapter,
     "local.kokoro.tts": KokoroAdapter,
     "zipvoice.tts": ZipVoiceAdapter,
     "openai_compatible.chat": OpenAIChatAdapter,
@@ -74,10 +79,12 @@ def descriptors() -> list[dict[str, Any]]:
     return [
         {
             "name": name,
+            **adapter_descriptions(name),
             "capability": cls.capability,
             "implemented": True,
             "remote": getattr(cls, "remote", False),
             "local_speech": getattr(cls, "local_speech", False),
+            "supports_cuda": getattr(cls, "supports_cuda", getattr(cls, "local_speech", False)),
             "operations": (cls.operations or [cls.capability]),
             "input_schema": parameter_schema(cls.capability),
             "config_example": config_example(name),
@@ -85,8 +92,13 @@ def descriptors() -> list[dict[str, Any]]:
         }
         for name, cls in REGISTRY.items()
     ] + [
-        {"name": "template.local", "capability": None, "implemented": False},
-        {"name": "template.remote", "capability": None, "implemented": False},
+        {
+            "name": name,
+            **adapter_descriptions(name),
+            "capability": None,
+            "implemented": False,
+        }
+        for name in ("template.local", "template.remote")
     ]
 
 
@@ -106,6 +118,7 @@ def parameter_schema(capability: str) -> dict[str, Any]:
         ASRParams,
         ChatInput,
         ImageTaskParams,
+        PronunciationParams,
         SpeechInput,
         SubtitleParams,
         VideoParams,
@@ -116,6 +129,7 @@ def parameter_schema(capability: str) -> dict[str, Any]:
         "image": ImageTaskParams,
         "tts": SpeechInput,
         "asr": ASRParams,
+        "pronunciation": PronunciationParams,
         "subtitle": SubtitleParams,
         "video": VideoParams,
     }
@@ -123,6 +137,14 @@ def parameter_schema(capability: str) -> dict[str, Any]:
 
 
 def config_example(name: str) -> dict[str, Any]:
+    if name == "cosyvoice.tts":
+        return {
+            "base_url": "http://127.0.0.1:50000",
+            "mode": "zero_shot",
+            "sample_rate": 24000,
+            "prompt_text": "configure-reference-transcript",
+            "prompt_wav_path": "tts/cosyvoice/reference.wav",
+        }
     if name == "edge.tts":
         return {"voices": ["zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural"]}
     if name == "local.sensevoice.asr":
@@ -131,6 +153,8 @@ def config_example(name: str) -> dict[str, Any]:
         return {"model_path": "asr/paraformer-zh-streaming", "chunk_size": [0, 10, 5]}
     if name == "local.faster_whisper.asr":
         return {"model_path": "asr/faster-whisper-base", "compute_type": "int8"}
+    if name == "local.pronunciada.pronunciation":
+        return {"model_path": "pronunciation/pronunciada", "precision": "int8"}
     if name == "local.kokoro.tts":
         return {"model_path": "tts/Kokoro-82M-v1.1-zh", "voices": {"zf_001": "voices/zf_001.pt"}}
     if name == "zipvoice.tts":

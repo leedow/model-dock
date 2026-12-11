@@ -54,9 +54,9 @@ test("encrypted connections, shared models, key updates and both chat modes", as
       .click();
     await page.getByLabel("上游模型 ID", { exact: true }).fill("account-model");
     await page.getByRole("button", { name: "保存", exact: true }).click();
-    await expect(page.getByRole("row").filter({ hasText: name })).toContainText(
-      "已停用",
-    );
+    await expect(
+      page.getByRole("article").filter({ hasText: name }),
+    ).toContainText("已停用");
   }
   const models = (await (await page.request.get("/api/v1/models")).json()).data;
   const model = models.find(

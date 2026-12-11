@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 @pytest.fixture
 def download_hub(monkeypatch):
-    options = {"bad_hash": False, "redirect": False, "hold": False, "short": False}
+    options = {"bad_hash": False, "redirect": False, "hold": False, "short": False, "fail_once": ""}
     requests = []
     started = asyncio.Event()
 
@@ -24,8 +24,13 @@ def download_hub(monkeypatch):
 
     def handler(request):
         requests.append(str(request.url))
-        repo = next(preset for preset in CATALOG.values() if preset.repo in request.url.path)
-        files = {name: ("fixture:" + name).encode() for name in (*repo.files, "README.md")}
+        if options["fail_once"] and request.url.path.endswith(options["fail_once"]):
+            options["fail_once"] = ""
+            raise httpx.ConnectError("Interrupted fixture connection", request=request)
+        names = {
+            name for preset in CATALOG.values() if preset.repo in request.url.path for name in preset.files
+        }
+        files = {name: ("fixture:" + name).encode() for name in sorted(names | {"README.md"})}
         if "/api/models/" in request.url.path:
             return httpx.Response(
                 200,
@@ -84,13 +89,29 @@ async def test_download_verified_snapshot_and_register(system, download_hub, tmp
     assert (target / ".modeldock-manifest.json").is_file()
     assert not (app.state.settings.models_dir / ".downloads" / row["id"]).exists()
     for name in CATALOG[preset].files:
-        assert (target / name).read_bytes() == ("fixture:" + name).encode()
+        assert (target / CATALOG[preset].file_directory / name).read_bytes() == ("fixture:" + name).encode()
     registered = await client.post(f"/api/v1/model-downloads/{row['id']}/register")
     assert registered.status_code == 201, registered.text
     model = registered.json()
     assert model["enabled"] is False and model["device"] == "cpu"
     assert model["adapter"] == CATALOG[preset].adapter
+    assert model["capability"] == CATALOG[preset].capability
+    assert model["config"] == CATALOG[preset].config
     assert (await client.post(f"/api/v1/model-downloads/{row['id']}/register")).status_code == 409
+
+
+async def test_pronunciation_download_retries_network_failure(system, download_hub, tmp_path):
+    client, app, _ = system
+    app.state.settings.models_dir = tmp_path / "weights"
+    options, requests, _ = download_hub
+    options["fail_once"] = "/tokens.txt"
+    response = await client.post("/api/v1/model-downloads", json={"preset": "pronunciada-fp16"})
+    assert response.status_code == 202
+    row = await wait_download(client, response.json()["id"])
+    assert row["status"] == "succeeded", row
+    files = [url.rsplit("/", 1)[-1] for url in requests if "/resolve/" in url]
+    assert files.count("tokens.txt") == 2 and files.count("model.fp16.onnx") == 1
+    assert files.index("tokens.txt") < files.index("model.fp16.onnx")
 
 
 @pytest.mark.parametrize(

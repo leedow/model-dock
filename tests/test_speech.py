@@ -24,13 +24,13 @@ from modeldock.schemas import ModelInput
 from pydantic import ValidationError
 
 
-def wav() -> bytes:
+def wav(samples: int = 1600) -> bytes:
     output = io.BytesIO()
     with wave.open(output, "wb") as audio:
         audio.setnchannels(1)
         audio.setsampwidth(2)
         audio.setframerate(16000)
-        audio.writeframes(b"\x00\x00" * 1600)
+        audio.writeframes(b"\x00\x00" * samples)
     return output.getvalue()
 
 
@@ -54,17 +54,22 @@ def engine_process(tmp_path, monkeypatch):
         " if p['payload'].get('input')=='slow': time.sleep(30)\n"
         " if initial['engine']=='kokoro':\n"
         f"  print(json.dumps({{'audio':{base64.b64encode(wav()).decode()!r}}}),flush=True)\n"
-        " else: print(json.dumps({'text':'fixture transcript'}),flush=True)\n"
+        " elif initial['engine']=='pronunciada':\n"
+        "  assert p['audio_path'] and p['payload']['reference_text'] == '妈'\n"
+        "  print(json.dumps({'reference_text':'妈','score':0.9,'retry_recommended':False,"
+        "'audio_issues':[],'words':[{'text':'妈','score':0.8,'sounds_score':0.9,'omitted':False,"
+        "'syllables':[{'text':'妈','expected_tone':1,'heard_tone':3,'tone_score':0.2}]}]}),flush=True)\n"
+        " else: print(json.dumps({'text':'fixture transcript' + (' ' + initial['device'] if initial.get('device','cpu')!='cpu' else '')}),flush=True)\n"
     )
     monkeypatch.setattr(speech, "get_settings", lambda: SimpleNamespace(models_dir=root))
     original = asyncio.create_subprocess_exec
     processes = []
 
     async def spawn(*args, **kwargs):
-        if "modeldock.adapters.speech_engine" in args:
-            assert kwargs["env"]["HF_HUB_OFFLINE"] == "1"
-            args = (sys.executable, str(script))
-        process = await original(*args, **kwargs)
+        if "modeldock.adapters.speech_engine" not in args:
+            return await original(*args, **kwargs)
+        assert kwargs["env"]["HF_HUB_OFFLINE"] == "1"
+        process = await original(sys.executable, str(script), **kwargs)
         processes.append(process)
         return process
 
@@ -121,21 +126,26 @@ async def test_local_speech_load_infer_and_idempotent_unload(cls, engine_process
     assert not await adapter.health()
 
 
-async def test_failed_and_cancelled_load_releases_process(engine_process):
+@pytest.mark.parametrize("device", ["cpu", "cuda:1"])
+async def test_failed_and_cancelled_load_releases_process(engine_process, device):
     adapter = SenseVoiceAdapter({"model_path": "fail"})
+    adapter.device = device
     with pytest.raises(DockError, match="local model files"):
         await adapter.load()
     assert not await adapter.health()
     assert engine_process[-1].returncode is not None
     slow = SenseVoiceAdapter({"model_path": "slow-load"})
+    slow.device = device
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(slow.load(), 0.2)
     assert slow.process is None
     assert engine_process[-1].returncode is not None
 
 
-async def test_cancel_timeout_concurrent_calls_and_reload(engine_process):
+@pytest.mark.parametrize("device", ["cpu", "cuda:1"])
+async def test_cancel_timeout_concurrent_calls_and_reload(engine_process, device):
     adapter = KokoroAdapter({"model_path": "good"})
+    adapter.device = device
     await adapter.load()
     slow = asyncio.create_task(adapter.infer({"input": "slow"}))
     await asyncio.sleep(0.05)
@@ -247,3 +257,115 @@ async def test_speech_worker_api_and_owned_inputs(system, engine_process):
     result = await poll(client, task["id"])
     assert result["status"] == "succeeded", result
     assert (await client.get(result["result"]["files"][0]["url"])).content == wav()
+
+
+async def test_pronunciation_task_scopes_model_and_recording(system, engine_process):
+    admin, app, _ = system
+    created = await admin.post(
+        "/api/v1/models",
+        json={
+            "name": "pronunciada-fixture",
+            "capability": "pronunciation",
+            "adapter": "local.pronunciada.pronunciation",
+            "device": "cpu",
+            "config": {"model_path": "good"},
+            "enabled": True,
+        },
+    )
+    assert created.status_code == 201, created.text
+    model_id = created.json()["id"]
+    models = (await admin.get("/api/v1/models")).json()["data"]
+    chat_id = next(model["id"] for model in models if model["name"] == "mock-chat")
+    alice = await admin.post(
+        "/api/v1/users",
+        json={"username": "alice", "password": "test-alice-password", "model_ids": [chat_id, model_id]},
+    )
+    assert alice.status_code == 201, alice.text
+    fixture = (await admin.post("/v1/files", files={"file": ("owned.wav", wav(), "audio/wav")})).json()
+    body = {
+        "model": "pronunciada-fixture",
+        "capability": "pronunciation",
+        "parameters": {"file_id": fixture["id"], "reference_text": "妈"},
+    }
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        login = await client.post(
+            "/api/v1/auth/login", json={"username": "alice", "password": "test-alice-password"}
+        )
+        client.headers["X-CSRF-Token"] = login.json()["csrf_token"]
+        key = await client.post("/api/v1/keys", json={"name": "pronunciation", "model_ids": [chat_id]})
+        assert key.status_code == 201, key.text
+        bearer = {"Authorization": "Bearer " + key.json()["secret"]}
+        before = await client.get("/v1/models", headers=bearer)
+        assert [model["id"] for model in before.json()["data"]] == ["mock-chat"]
+        edited = await client.patch(
+            f"/api/v1/keys/{key.json()['id']}", json={"model_ids": [chat_id, model_id, model_id]}
+        )
+        assert edited.status_code == 200 and edited.json()["model_ids"] == [chat_id, model_id]
+        after = await client.get("/v1/models", headers=bearer)
+        assert {model["id"] for model in after.json()["data"]} == {"mock-chat", "pronunciada-fixture"}
+        client.cookies.clear()
+        client.headers.update(bearer)
+        rejected = await client.post("/v1/tasks", json=body)
+        assert rejected.status_code == 404 and rejected.json()["error"]["code"] == "not_found"
+        long = await client.post("/v1/files", files={"file": ("long.wav", wav(240001), "audio/wav")})
+        assert long.status_code == 201, long.text
+        body["parameters"]["file_id"] = long.json()["id"]
+        rejected = await client.post("/v1/tasks", json=body)
+        assert rejected.status_code == 400 and rejected.json()["error"]["code"] == "invalid_audio"
+        owned = await client.post("/v1/files", files={"file": ("own.wav", wav(16000), "audio/wav")})
+        assert owned.status_code == 201, owned.text
+        body["parameters"] = {"file_id": owned.json()["id"], "reference_text": "ma1"}
+        assert (await client.post("/v1/tasks", json=body)).status_code == 422
+        body["parameters"]["reference_text"] = "妈"
+        submitted = await client.post("/v1/tasks", json=body)
+        assert submitted.status_code == 202, submitted.text
+        task = await poll(client, submitted.json()["id"])
+        assert task["status"] == "succeeded", task
+        assert task["result"]["engine"] == "pronunciada"
+        assert task["result"]["words"][0]["syllables"][0]["heard_tone"] == 3
+        assert (await admin.get(f"/v1/tasks/{task['id']}")).status_code == 404
+        assert len(engine_process) == 1
+
+
+def test_pronunciation_returns_retry_for_short_audio(tmp_path):
+    from modeldock.adapters.speech_engine import assess_pronunciation
+
+    path = tmp_path / "short.wav"
+    path.write_bytes(wav())
+    result = assess_pronunciation(None, str(path), "妈")
+    assert result == {
+        "reference_text": "妈",
+        "retry_recommended": True,
+        "audio_issues": ["too_short"],
+        "score": None,
+        "words": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "precision,filename", [("int8", "model.int8.onnx"), ("fp16", "model.fp16.onnx"), ("fp32", "model.onnx")]
+)
+def test_pronunciada_uses_only_selected_local_precision(tmp_path, monkeypatch, precision, filename):
+    from modeldock.adapters.speech_engine import load_pronunciada
+
+    captured = {}
+
+    def scorer(lang, **options):
+        captured.update(lang=lang, **options)
+
+    monkeypatch.setitem(sys.modules, "pronunciada", SimpleNamespace(Scorer=scorer))
+    monkeypatch.setitem(
+        sys.modules,
+        "pronunciada.acoustic",
+        SimpleNamespace(model_cached=lambda *args: True, union_model_path=lambda *args: tmp_path / "missing"),
+    )
+    for variable in ("PRONUNCIADA_CACHE", "PRONUNCIADA_KEEP_DOWNLOAD"):
+        monkeypatch.delenv(variable, raising=False)
+    root = tmp_path / "models/zipa-small-crctc-500k"
+    root.mkdir(parents=True)
+    (root / "tokens.txt").touch()
+    with pytest.raises(FileNotFoundError):
+        load_pronunciada(tmp_path, 2, precision)
+    (root / filename).touch()
+    load_pronunciada(tmp_path, 2, precision)
+    assert captured["precision"] == precision

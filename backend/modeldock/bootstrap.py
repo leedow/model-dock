@@ -5,6 +5,7 @@ from sqlalchemy import select
 from modeldock.config import get_settings
 from modeldock.db import Session
 from modeldock.entities import Model, User
+from modeldock.model_descriptions import default_model_description
 from modeldock.security import hasher
 
 
@@ -30,6 +31,7 @@ async def initialize(sessions=Session, settings=None) -> None:
                 session.add(
                     Model(
                         name=name,
+                        description=default_model_description(f"mock.{capability}"),
                         capability=capability,
                         adapter=f"mock.{capability}",
                         enabled=True,

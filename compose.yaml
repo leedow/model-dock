@@ -5,6 +5,7 @@ x-app: &app
     context: .
     args:
       MODELDock_SPEECH: ${MODELDock_SPEECH:-false}
+      MODELDock_PRONUNCIATION: ${MODELDock_PRONUNCIATION:-false}
   restart: unless-stopped
   env_file: .env
   environment: &app-environment

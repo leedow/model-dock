@@ -16,11 +16,12 @@ from sqlalchemy import delete, select, update
 from modeldock.adapters import REGISTRY
 from modeldock.adapters.base import BaseAdapter, ExecutionContext, InputFile, StreamEvent, execution_context
 from modeldock.adapters.remote import RemoteAdapter
+from modeldock.adapters.speech import LocalSpeechAdapter
 from modeldock.config import get_settings
 from modeldock.db import Session
 from modeldock.entities import CallLog, Model, Outbox, StoredFile, Task, WebSession, uid
 from modeldock.errors import DockError
-from modeldock.infrastructure.resources import MockResourceProvider
+from modeldock.infrastructure.resources import CudaResourceProvider, MockResourceProvider
 from modeldock.infrastructure.runtime import COMMAND_STREAM, LEASE_KEY, SNAPSHOT_KEY
 from modeldock.infrastructure.storage import LocalFileStorage
 from modeldock.services.files import file_is_busy, input_file_ids, public_file, save_file
@@ -48,6 +49,7 @@ class Worker:
         self.controls: set[asyncio.Task[None]] = set()
         self.stop = asyncio.Event()
         self.resources = MockResourceProvider(settings.virtual_gpu_mb)
+        self.cuda = CudaResourceProvider() if settings.gpu_enabled else None
         self.last_renewal = time.monotonic()
         self.last_maintenance = 0.0
 
@@ -82,8 +84,14 @@ class Worker:
         await self.publish_snapshot()
 
     async def publish_snapshot(self) -> None:
-        used = sum(m.memory_mb for m in self.models.values() if m.device != "cpu")
+        used = sum(m.memory_mb for m in self.models.values() if m.device == "virtual:0")
         snapshot = self.resources.snapshot(used)
+        if self.cuda:
+            snapshot["devices"] = self.cuda.devices + snapshot["devices"]
+            snapshot["simulated"] = not bool(self.cuda.devices)
+            snapshot["gpu_error"] = self.cuda.error
+            snapshot["gpu_sampled_at"] = self.cuda.sampled_at
+        snapshot["gpu_enabled"] = self.cuda is not None
         snapshot.update(online=True, worker_id=self.id, heartbeat=time.time(), loaded=len(self.adapters))
         await self.redis.set(SNAPSHOT_KEY, json.dumps(snapshot), ex=self.settings.worker_lease_seconds)
 
@@ -102,6 +110,42 @@ class Worker:
         self.adapters.pop(model_id, None)
         self.models.pop(model_id, None)
         await self.model_state(model_id, state="unloaded", active=0, last_error=None)
+
+    async def _ensure_capacity(self, model: Model) -> None:
+        if model.device == "cpu":
+            return
+        cuda = model.device.startswith("cuda:")
+        if cuda and self.cuda is None:
+            raise DockError("Enable MODELDock_GPU_ENABLED for CUDA models", "gpu_disabled", 503)
+
+        async def available() -> int:
+            reserved = sum(m.memory_mb for m in self.models.values() if m.device == model.device)
+            if not cuda:
+                if model.memory_mb > self.settings.virtual_gpu_mb:
+                    raise DockError("Model exceeds virtual GPU capacity", "resource_exhausted", 503)
+                return self.settings.virtual_gpu_mb - reserved
+            assert self.cuda is not None
+            await self.cuda.refresh()
+            device = next((d for d in self.cuda.devices if d["id"] == model.device), None)
+            if device is None:
+                raise DockError(
+                    "CUDA device unavailable; check GPU runtime and dependencies",
+                    self.cuda.error or "gpu_unavailable",
+                    503,
+                )
+            if model.memory_mb > device["total_mb"] - self.settings.gpu_reserve_mb:
+                raise DockError("Model exceeds CUDA device capacity", "resource_exhausted", 503)
+            return min(device["free_mb"], device["total_mb"] - reserved) - self.settings.gpu_reserve_mb
+
+        remaining = await available()
+        for candidate in sorted(list(self.models), key=lambda key: self.last_used.get(key, 0)):
+            if remaining >= model.memory_mb:
+                break
+            if self.models[candidate].device == model.device and self.active[candidate] == 0:
+                await self._unload_locked(candidate)
+                remaining = await available()
+        if remaining < model.memory_mb:
+            raise DockError("Insufficient memory on selected device", "resource_exhausted", 503)
 
     async def load(self, model: Model, *, control: bool = False) -> BaseAdapter | None:
         async with self.resource_lock:
@@ -125,6 +169,8 @@ class Worker:
                     if not cls:
                         raise DockError("Adapter is not implemented", "adapter_not_implemented")
                     adapter = cls(config)
+                    if isinstance(adapter, LocalSpeechAdapter):
+                        adapter.device = model.device
                     if connection:
                         if not isinstance(adapter, RemoteAdapter):
                             raise DockError("Connection requires remote adapter", "invalid_adapter")
@@ -133,21 +179,7 @@ class Worker:
                         )
                     model.state, model.last_error = "loading", None
                     await session.commit()
-                required = model.memory_mb if model.device != "cpu" else 0
-                if required > self.settings.virtual_gpu_mb:
-                    raise DockError("Model exceeds virtual GPU capacity", "resource_exhausted", 503)
-                used = sum(m.memory_mb for m in self.models.values() if m.device != "cpu")
-                for candidate in sorted(list(self.models), key=lambda key: self.last_used.get(key, 0)):
-                    if used + required <= self.settings.virtual_gpu_mb:
-                        break
-                    if self.active[candidate] == 0:
-                        released = (
-                            self.models[candidate].memory_mb if self.models[candidate].device != "cpu" else 0
-                        )
-                        await self._unload_locked(candidate)
-                        used -= released
-                if used + required > self.settings.virtual_gpu_mb:
-                    raise DockError("Virtual GPU occupied by active models", "resource_exhausted", 503)
+                await self._ensure_capacity(model)
                 await adapter.load()
                 if not await adapter.health():
                     raise DockError("Adapter health check failed", "adapter_unhealthy", 503)
@@ -463,6 +495,7 @@ class Worker:
     async def serve(self) -> None:
         await self.start()
         heart = asyncio.create_task(self.heartbeat())
+        gpu_monitor = asyncio.create_task(self.cuda.monitor()) if self.cuda else None
         downloads = asyncio.create_task(
             DownloadManager(self.sessions, self.settings, self.id, self.stop).serve()
         )
@@ -495,12 +528,19 @@ class Worker:
         finally:
             self.stop.set()
             heart.cancel()
+            if gpu_monitor:
+                gpu_monitor.cancel()
             downloads.cancel()
             for job in [*self.jobs.values(), *self.controls]:
                 if not job.cancelling():
                     job.cancel()
             await asyncio.gather(
-                heart, downloads, *self.jobs.values(), *self.controls, return_exceptions=True
+                heart,
+                downloads,
+                *([gpu_monitor] if gpu_monitor else []),
+                *self.jobs.values(),
+                *self.controls,
+                return_exceptions=True,
             )
             async with self.resource_lock:
                 for model_id in list(self.adapters):

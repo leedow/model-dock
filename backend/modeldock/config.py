@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     file_retention_days: int = Field(default=7, ge=1)
     log_retention_days: int = Field(default=30, ge=1)
     virtual_gpu_mb: int = Field(default=24576, ge=1)
+    gpu_enabled: bool = False
+    gpu_reserve_mb: int = Field(default=256, ge=0, le=1048576)
     upload_max_mb: int = Field(default=25, ge=1)
     port: int = Field(default=8000, ge=1, le=65535)
     worker_lease_seconds: int = Field(default=20, ge=4)

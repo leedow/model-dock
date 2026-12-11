@@ -10,7 +10,17 @@ from sqlalchemy.exc import IntegrityError
 from modeldock.adapters import REGISTRY, descriptors, operations, validate_adapter
 from modeldock.entities import APIKey, CallLog, Grant, Model, Outbox, Task, User, WebSession
 from modeldock.errors import DockError
-from modeldock.schemas import KeyInput, LoginInput, ModelInput, PasswordInput, UserCreate, UserUpdate
+from modeldock.model_descriptions import default_model_description
+from modeldock.schemas import (
+    KeyInput,
+    KeyPublic,
+    KeyUpdate,
+    LoginInput,
+    ModelInput,
+    PasswordInput,
+    UserCreate,
+    UserUpdate,
+)
 from modeldock.security import Principal, admin, digest, hasher, public_user, verify_password, web_user
 from modeldock.services.providers import lock_model, validate_binding
 
@@ -134,6 +144,8 @@ async def create_model(body: ModelInput, request: Request, principal: Principal 
         body.device, body.memory_mb = "cpu", 0
     async with request.app.state.sessions() as session:
         await validate_binding(session, body)
+        if "description" not in body.model_fields_set:
+            body.description = default_model_description(body.adapter)
         model = Model(**body.model_dump())
         session.add(model)
         try:
@@ -162,7 +174,10 @@ async def update_model(
         )
         if model.state != "unloaded" or busy:
             raise DockError("Unload model and finish pending tasks before editing", "model_busy", 409)
-        for key, value in body.model_dump().items():
+        fields = body.model_dump()
+        if "description" not in body.model_fields_set:
+            fields.pop("description")
+        for key, value in fields.items():
             setattr(model, key, value)
         try:
             await session.commit()
@@ -218,12 +233,18 @@ async def keys(request: Request, principal: Principal = Depends(web_user)):
         }
 
 
+def validate_key_settings(
+    model_ids: list[str] | None, expires_at: float | None, principal: Principal
+) -> None:
+    if model_ids is not None and not set(model_ids) <= principal.model_ids:
+        raise DockError("Key grants exceed your model access", "forbidden", 403)
+    if expires_at is not None and expires_at <= time.time():
+        raise DockError("Expiration must be in the future", "invalid_expiration")
+
+
 @router.post("/keys", status_code=201)
 async def create_key(body: KeyInput, request: Request, principal: Principal = Depends(web_user)):
-    if not set(body.model_ids) <= principal.model_ids:
-        raise DockError("Key grants exceed your model access", "forbidden", 403)
-    if body.expires_at is not None and body.expires_at <= time.time():
-        raise DockError("Expiration must be in the future", "invalid_expiration")
+    validate_key_settings(body.model_ids, body.expires_at, principal)
     token = "mdk_" + secrets.token_urlsafe(36)
     async with request.app.state.sessions() as session:
         key = APIKey(
@@ -231,7 +252,7 @@ async def create_key(body: KeyInput, request: Request, principal: Principal = De
             name=body.name,
             prefix=token[:12],
             token_hash=digest(token),
-            model_ids=list(set(body.model_ids)),
+            model_ids=list(dict.fromkeys(body.model_ids)),
             rpm=body.rpm,
             expires_at=body.expires_at,
         )
@@ -240,11 +261,35 @@ async def create_key(body: KeyInput, request: Request, principal: Principal = De
         return {**key_public(key), "secret": token}
 
 
+@router.patch("/keys/{key_id}", response_model=KeyPublic)
+async def update_key(
+    key_id: str, body: KeyUpdate, request: Request, principal: Principal = Depends(web_user)
+):
+    async with request.app.state.sessions() as session:
+        key = await session.scalar(
+            select(APIKey).where(APIKey.id == key_id, APIKey.user_id == principal.user_id).with_for_update()
+        )
+        if key is None:
+            raise DockError("Key not found", "not_found", 404)
+        if key.revoked:
+            raise DockError("Revoked keys cannot be edited", "key_revoked", 409)
+        validate_key_settings(body.model_ids, body.expires_at, principal)
+        changes = body.model_dump(exclude_unset=True)
+        if body.model_ids is not None:
+            changes["model_ids"] = list(dict.fromkeys(body.model_ids))
+        for field, value in changes.items():
+            setattr(key, field, value)
+        await session.commit()
+        return key_public(key)
+
+
 @router.delete("/keys/{key_id}", status_code=204)
 async def revoke_key(key_id: str, request: Request, principal: Principal = Depends(web_user)):
     async with request.app.state.sessions() as session:
-        key = await session.get(APIKey, key_id)
-        if not key or key.user_id != principal.user_id:
+        key = await session.scalar(
+            select(APIKey).where(APIKey.id == key_id, APIKey.user_id == principal.user_id)
+        )
+        if key is None:
             raise DockError("Key not found", "not_found", 404)
         key.revoked = True
         await session.commit()

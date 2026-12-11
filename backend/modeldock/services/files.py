@@ -94,6 +94,22 @@ def validate_audio(content: bytes) -> None:
         raise DockError("Mock ASR accepts a valid PCM WAV file", "invalid_audio", param="file") from None
 
 
+def validate_pronunciation_audio(path: Path) -> float:
+    try:
+        with wave.open(str(path), "rb") as audio:
+            frames, rate = audio.getnframes(), audio.getframerate()
+            channels, width = audio.getnchannels(), audio.getsampwidth()
+            if channels not in {1, 2} or width not in {1, 2, 3, 4} or not 8000 <= rate <= 96000:
+                raise ValueError
+            if not 0 < frames <= rate * 15 or len(audio.readframes(frames)) != frames * channels * width:
+                raise ValueError
+            return frames / rate
+    except (wave.Error, EOFError, ValueError):
+        raise DockError(
+            "Provide a mono or stereo PCM WAV of up to 15 seconds", "invalid_audio", param="file"
+        ) from None
+
+
 def input_file_ids(payload: dict[str, Any]) -> list[str]:
     return sorted({str(value) for key, value in payload.items() if key.endswith("file_id") and value})
 
