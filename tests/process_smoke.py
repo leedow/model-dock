@@ -1,8 +1,9 @@
 """Real PostgreSQL/Redis smoke test with API and Runtime in separate OS processes.
 
-Run only against the dedicated, empty modeldock_process test database.
+Run only against a dedicated, empty process test database. Use --benchmark for Mock latency instead.
 """
 
+import asyncio
 import os
 import secrets
 import subprocess
@@ -15,6 +16,7 @@ import httpx
 
 
 def main() -> None:
+    measure = "--benchmark" in sys.argv
     root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix="modeldock-process-") as scratch:
         env = {
@@ -33,9 +35,10 @@ def main() -> None:
         output = open(Path(scratch) / "service.log", "w")
 
         def launch(command):
-            process = subprocess.Popen(
-                [str(root / ".venv/bin" / command)], cwd=root, env=env, stdout=output, stderr=output
-            )
+            args = [str(root / ".venv/bin" / command)]
+            if measure:
+                args = [sys.executable, str(root / "tests/runtime_benchmark.py"), command]
+            process = subprocess.Popen(args, cwd=root, env=env, stdout=output, stderr=output)
             processes.append(process)
             return process
 
@@ -60,6 +63,11 @@ def main() -> None:
                 )
                 response.raise_for_status()
                 client.headers["X-CSRF-Token"] = response.json()["csrf_token"]
+                if measure:
+                    from runtime_benchmark import benchmark
+
+                    asyncio.run(benchmark(client, Path(output.name)))
+                    return
                 assert client.get("/").headers["content-type"].startswith("text/html")
                 assert client.get("/swagger/swagger-ui-bundle.js").status_code == 200
                 schema = client.get("/openapi.json").json()

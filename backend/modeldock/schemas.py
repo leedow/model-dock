@@ -1,27 +1,22 @@
+import re
 from typing import Annotated, Any, Literal
 from unicodedata import name as unicode_name
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from modeldock.adapters.llama_chat import LLAMA_CHAT_ADAPTER
 
 Capability = Literal["chat", "image", "tts", "asr", "pronunciation", "video", "subtitle"]
 
 
-def han_reference(value: str) -> str:
-    if any(
-        character != "〇"
-        and not unicode_name(character, "").startswith(
-            ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-")
-        )
-        for character in value
-    ):
-        raise ValueError("Enter 1–32 Han characters")
-    return value
-
-
+PronunciationLanguage = Literal["zh", "en"]
 ReferenceText = Annotated[
-    str, Field(min_length=1, max_length=32, description="Han characters"), AfterValidator(han_reference)
+    str,
+    Field(
+        min_length=1,
+        max_length=200,
+        description="zh: 1–32 Han characters. en: 1–200 characters including at least one English letter.",
+    ),
 ]
 
 
@@ -188,9 +183,31 @@ class ASRParams(StrictInput):
     response_format: Literal["json", "text"] = "json"
 
 
-class PronunciationParams(StrictInput):
-    file_id: str = Field(min_length=1, max_length=64)
+class PronunciationReference(StrictInput):
+    language: PronunciationLanguage = "zh"
     reference_text: ReferenceText
+
+    @field_validator("reference_text")
+    @classmethod
+    def validate_reference(cls, value: str, info: ValidationInfo) -> str:
+        if info.data.get("language") == "en":
+            if not re.search(r"[A-Za-z]", value) or not re.fullmatch(
+                r"""[A-Za-z0-9 .,!?'"’‘“”:;()–—-]+""", value
+            ):
+                raise ValueError("Enter English text with letters, numbers, spaces and common punctuation")
+        elif len(value) > 32 or any(
+            character != "〇"
+            and not unicode_name(character, "").startswith(
+                ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-")
+            )
+            for character in value
+        ):
+            raise ValueError("Enter 1–32 Han characters")
+        return value
+
+
+class PronunciationParams(PronunciationReference):
+    file_id: str = Field(min_length=1, max_length=64)
 
 
 class ImageTaskParams(ImageInput):
@@ -300,19 +317,28 @@ class PronunciationSyllable(BaseModel):
     tone_score: PronunciationScore | None
 
 
+class PronunciationPhone(BaseModel):
+    ipa: str
+    score: PronunciationScore
+    heard: str | None
+
+
 class PronunciationWord(BaseModel):
     text: str
     score: PronunciationScore
     sounds_score: PronunciationScore | None
     omitted: bool
     syllables: list[PronunciationSyllable]
+    phones: list[PronunciationPhone] = Field(default_factory=list, exclude_if=lambda value: not value)
+    stress_score: PronunciationScore | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class PronunciationOutput(BaseModel):
+class PronunciationOutput(PronunciationReference):
     engine: Literal["pronunciada"] = "pronunciada"
     mock: Literal[False] = False
-    reference_text: ReferenceText
     score: PronunciationScore | None
+    fluency: PronunciationScore | None = Field(default=None, exclude_if=lambda value: value is None)
+    completeness: PronunciationScore | None = Field(default=None, exclude_if=lambda value: value is None)
     retry_recommended: bool
     audio_issues: list[str]
     words: list[PronunciationWord]

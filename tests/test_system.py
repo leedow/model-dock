@@ -262,7 +262,6 @@ async def test_restart_recovery_and_expired_files(system):
         async with app.state.sessions() as session:
             await session.execute(update(StoredFile).where(StoredFile.id == file_id).values(expires_at=0))
             await session.commit()
-        replacement.last_maintenance = 0
         await replacement.maintenance()
         assert (await client.get(f"/v1/files/{file_id}")).status_code == 404
         assert not app.state.storage.path(file_id).exists()
@@ -440,11 +439,9 @@ async def test_pending_audio_protects_file_until_cancelled(system):
     async with app.state.sessions() as session:
         await session.execute(update(StoredFile).where(StoredFile.id == file_id).values(expires_at=0))
         await session.commit()
-    worker.last_maintenance = 0
     await worker.maintenance()
     assert app.state.storage.path(file_id).exists()
     await client.post(f"/v1/tasks/{task['id']}/cancel")
-    worker.last_maintenance = 0
     await worker.maintenance()
     assert not app.state.storage.path(file_id).exists()
 

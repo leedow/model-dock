@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 from pydantic import ValidationError
 
-from modeldock.schemas import ModelList, PronunciationParams, ReferenceText, TaskOutput
+from modeldock.schemas import ModelList, PronunciationLanguage, PronunciationParams, ReferenceText, TaskOutput
 
 
 def create_server(base_url: str, api_key: str) -> Any:
@@ -53,7 +53,7 @@ def create_server(base_url: str, api_key: str) -> Any:
 
     @server.tool()
     async def list_pronunciation_models() -> ModelList:
-        """List enabled Mandarin pronunciation models available to this API key."""
+        """List enabled Mandarin and English pronunciation models available to this API key."""
         try:
             models = ModelList.model_validate(await request("GET", "/v1/models"))
         except ValidationError:
@@ -61,13 +61,24 @@ def create_server(base_url: str, api_key: str) -> Any:
         return ModelList(data=[model for model in models.data if model.capability == "pronunciation"])
 
     @server.tool()
-    async def assess_pronunciation(model: str, reference_text: ReferenceText, file_id: UUID) -> TaskOutput:
-        """Submit Mandarin pronunciation assessment. Upload PCM WAV with POST /v1/files first. Poll the returned task ID with get_pronunciation_task."""
-        parameters = PronunciationParams(file_id=str(file_id), reference_text=reference_text)
+    async def assess_pronunciation(
+        model: str, reference_text: ReferenceText, file_id: UUID, language: PronunciationLanguage = "zh"
+    ) -> TaskOutput:
+        """Assess Mandarin (zh, default, 1–32 Han characters) or English (en, up to 200 characters). Upload PCM WAV with POST /v1/files first. Poll the returned task ID with get_pronunciation_task."""
+        try:
+            parameters = PronunciationParams(
+                file_id=str(file_id), reference_text=reference_text, language=language
+            )
+        except ValidationError:
+            raise ToolError("Invalid reference text for the selected language") from None
         return await task(
             "POST",
             "/v1/tasks",
-            {"model": model, "capability": "pronunciation", "parameters": parameters.model_dump()},
+            {
+                "model": model,
+                "capability": "pronunciation",
+                "parameters": parameters.model_dump(exclude_defaults=True),
+            },
         )
 
     @server.tool()

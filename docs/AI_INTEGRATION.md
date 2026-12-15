@@ -11,7 +11,7 @@ This handoff is for a coding agent implementing a ModelDock client in another pr
 3. [任务参数和结果 / Task reference](TASKS.md)：按所需能力读取 / read the capabilities needed for this integration.
 4. [接口合约与错误 / API contracts and errors](API.md)：确认协议边界 / check protocol limits.
 5. [可执行示例 / Runnable example](../examples/integration_flow.py)：参考流程，按目标项目语言实现 / adapt the flow to the target project’s language.
-6. [MCP 接入 / MCP integration](MCP.md) 提供普通话发音评测的 stdio 配置和工具调用顺序。 / Stdio configuration and tool calls for Mandarin assessment.
+6. [MCP 接入 / MCP integration](MCP.md) 提供普通话和英语发音评测的 stdio 配置和工具调用顺序。 / Stdio configuration and tool calls for Mandarin and English assessment.
 
 也可读取 [完整资料 / Full context](llms-full.txt)，其中包含上述核心资料、Python 示例及当前部署的业务 OpenAPI。补充能力资料可从 [索引 / Index](llms.txt) 获取。若文档与部署的 Schema 不一致，应指出差异并验证行为，不要猜测字段或静默增加兼容回退。
 

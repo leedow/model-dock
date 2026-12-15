@@ -15,7 +15,7 @@ async def test_task_parameter_contract_is_available_to_api_consumers(system):
     assert schemas["ImageTaskParameters"]["properties"]["n"]["maximum"] == 4
     assert schemas["TtsTaskParameters"]["required"] == ["input"]
     assert schemas["AsrTaskParameters"]["required"] == ["file_id"]
-    assert schemas["PronunciationTaskParameters"]["required"] == ["file_id", "reference_text"]
+    assert set(schemas["PronunciationTaskParameters"]["required"]) == {"file_id", "reference_text"}
     assert "PronunciationOutput" in schemas
     assert set(schemas["VideoTaskParameters"]["properties"]["operation"]["enum"]) == {
         "image_to_video",
@@ -47,7 +47,11 @@ async def test_task_parameter_contract_is_available_to_api_consumers(system):
     fields = schemas[form["$ref"].split("/")[-1]]
     assert set(fields["required"]) == {"model", "reference_text", "file"}
     assert fields["properties"]["file"]["format"] == "binary"
-    assert fields["properties"]["reference_text"]["maxLength"] == 32
+    for contract in (fields, schemas["PronunciationTaskParameters"]):
+        assert contract["properties"]["reference_text"]["maxLength"] == 200
+        assert contract["properties"]["language"]["enum"] == ["zh", "en"]
+        assert contract["properties"]["language"]["default"] == "zh"
+    assert "phones" in schemas["PronunciationWord"]["properties"]
     response_schema = assessment["responses"]["200"]["content"]["application/json"]["schema"]
     assert response_schema["$ref"] == "#/components/schemas/PronunciationOutput"
     download = document["paths"]["/v1/files/{file_id}/content"]["get"]["responses"]["200"]["content"]

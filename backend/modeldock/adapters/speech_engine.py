@@ -59,7 +59,7 @@ def samples(path: str) -> Any:
     return data.astype(np.float32)
 
 
-def load_pronunciada(root: Path, ncpu: int, precision: str = "int8") -> Any:
+def load_pronunciada(root: Path, ncpu: int, precision: str = "int8", language: str = "zh") -> Any:
     from pronunciada import Scorer
     from pronunciada.acoustic import model_cached, union_model_path
 
@@ -73,20 +73,53 @@ def load_pronunciada(root: Path, ncpu: int, precision: str = "int8") -> Any:
     local_file(root, str(cached))
     if not model_cached(name, precision, str(root)):
         raise FileNotFoundError
-    return Scorer("zh", model=name, precision=precision, threads=ncpu, cache_size=1)
+    return Scorer(language, model=name, precision=precision, threads=ncpu, cache_size=1)
 
 
-def assess_pronunciation(scorer: Any, path: str, reference_text: str) -> dict[str, Any]:
+def pronunciation_word(word: Any, language: str) -> dict[str, Any]:
+    data = {
+        "text": word.text,
+        "score": word.prob,
+        "sounds_score": word.sounds_prob,
+        "omitted": word.omitted,
+        "syllables": [],
+    }
+    if language == "en":
+        data["stress_score"] = word.stress_prob
+        data["phones"] = [
+            {"ipa": phone.ipa, "score": phone.prob, "heard": phone.heard} for phone in word.phones
+        ]
+    else:
+        data["syllables"] = [
+            {
+                "text": syllable.text,
+                "expected_tone": syllable.tone_expected,
+                "heard_tone": syllable.tone_heard,
+                "tone_score": syllable.tone_prob,
+            }
+            for syllable in word.syllables
+        ]
+    return data
+
+
+def assess_pronunciation(scorer: Any, path: str, reference_text: str, language: str = "zh") -> dict[str, Any]:
     duration = validate_pronunciation_audio(Path(path))
+    assessment: dict[str, Any] = {
+        "language": language,
+        "reference_text": reference_text,
+        "score": None,
+        "retry_recommended": True,
+        "audio_issues": ["too_short"],
+        "words": [],
+    }
     if duration < 0.25:
-        return {
-            "reference_text": reference_text,
-            "retry_recommended": True,
-            "audio_issues": ["too_short"],
-            "score": None,
-            "words": [],
-        }
-    reference = scorer.g2p(reference_text)
+        return assessment
+    if scorer.g2p is None:
+        raise ImportError("Pronunciation dictionary unavailable")
+    try:
+        reference = scorer.g2p(reference_text)
+    except ValueError:
+        raise DockError("Unscorable pronunciation reference", "invalid_reference", 422) from None
     if not reference.phones:
         raise DockError("Unscorable pronunciation reference", "invalid_reference", 422)
     result = scorer.score(path, reference)
@@ -98,33 +131,13 @@ def assess_pronunciation(scorer: Any, path: str, reference_text: str) -> dict[st
         # The upstream sentence defaults require 300 ms of speech and a minimum
         # speech fraction. A single syllable can be shorter, with recording padding.
         issues = audio_quality_issues(audio, {"min_speech_s": 0.12, "speech_share": 0.0})
-    retry = bool(issues)
-    return {
-        "reference_text": reference_text,
-        "retry_recommended": retry,
-        "audio_issues": issues,
-        "score": None if retry else result.prob,
-        "words": []
-        if retry
-        else [
-            {
-                "text": word.text,
-                "score": word.prob,
-                "sounds_score": word.sounds_prob,
-                "omitted": word.omitted,
-                "syllables": [
-                    {
-                        "text": syllable.text,
-                        "expected_tone": syllable.tone_expected,
-                        "heard_tone": syllable.tone_heard,
-                        "tone_score": syllable.tone_prob,
-                    }
-                    for syllable in word.syllables
-                ],
-            }
-            for word in result.words
-        ],
-    }
+    assessment.update(audio_issues=issues, retry_recommended=bool(issues))
+    if not issues:
+        assessment["score"] = result.prob
+        assessment["words"] = [pronunciation_word(word, language) for word in result.words]
+        if language == "en":
+            assessment.update(fluency=result.fluency, completeness=result.completeness)
+    return assessment
 
 
 class SpeechEngine:
@@ -198,7 +211,14 @@ class SpeechEngine:
     def infer(self, request: dict[str, Any]) -> dict[str, Any]:
         payload, config = request["payload"], self.config
         if self.engine == "pronunciada":
-            return assess_pronunciation(self.model, request["audio_path"], payload["reference_text"])
+            language = payload.get("language", "zh")
+            # Scorers own their ONNX sessions. Keep one resident and reuse the local ZIPA files.
+            if language != self.model.lang:
+                self.model = None
+                self.model = load_pronunciada(self.root, config["ncpu"], config["precision"], language)
+            return assess_pronunciation(
+                self.model, request["audio_path"], payload["reference_text"], language
+            )
         if self.engine == "kokoro":
             import numpy as np
 

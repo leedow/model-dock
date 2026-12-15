@@ -60,17 +60,19 @@ The `local.llama_cpp.chat` adapter serves normal and streaming responses through
 | `POST /v1/images/generations` | model、prompt、size、n、response_format | created、data、mock；每项包含 file_id 及 url 或 b64_json |
 | `POST /v1/audio/speech` | model、input、voice、speed、response_format=wav | audio/wav，`X-File-ID` 指向统一文件记录 |
 | `POST /v1/audio/transcriptions` | multipart：model、file、language、response_format | JSON `{text,mock}` 或 text/plain |
-| `POST /v1/audio/pronunciation` | multipart/form-data，必填 model、reference_text、file | JSON `PronunciationOutput`，含评分、声调和重录建议 |
+| `POST /v1/audio/pronunciation` | multipart/form-data，必填 model、reference_text、file，可选 language（zh/en） | JSON `PronunciationOutput`，含评分、中文声调或英文音素和重录建议 |
 
 生图尺寸支持 256x256、512x512、1024x1024，n 为 1–4。TTS voice 为 alloy/echo/nova，speed 为 0.25–4；首版 voice 仅作协议演示，实际生成 440Hz 提示音。ASR 上传仅接受有效 PCM WAV，默认上限 25 MB；language 不改变模拟转写。
 
-同步接口超时会请求取消后台执行。耗时调用推荐异步接口。Mock 媒体结果均明确标记模拟性质。
+同步和流式请求优先于同模型的后台任务，不中断执行中的调用。queued 表示等待执行名额，running 包括模型加载。模型超时从任务创建起计，包含排队时间。同步接口超时会请求取消后台执行。耗时调用推荐异步接口。Mock 媒体结果均明确标记模拟性质。
+
+Sync and streaming requests have non-preemptive priority over background jobs on the same model. Queued jobs wait for capacity. Running includes model loading. The model timeout starts at task creation and includes queueing.
 
 ### 同步发音评测 / Synchronous pronunciation assessment
 
-使用已授权的发音评测模型名、1–32 个汉字和一段最长 15 秒的单声道或双声道 PCM WAV（8–96 kHz）。直接提交录音，无需预上传。服务按当前用户的文件和任务保留策略保存录音与评测记录。
+使用已授权的发音评测模型名、目标文本和一段最长 15 秒的单声道或双声道 PCM WAV（8–96 kHz）。直接提交录音，无需预上传。服务按当前用户的文件和任务保留策略保存录音与评测记录。
 
-Send an authorized pronunciation model name, 1–32 Han characters and a mono or stereo PCM WAV (8–96 kHz, up to 15 seconds) in one request. The recording and assessment follow the account’s normal file and task retention rules.
+Send an authorized pronunciation model name, reference text and a mono or stereo PCM WAV (8–96 kHz, up to 15 seconds) in one request. The recording and assessment follow the account’s normal file and task retention rules.
 
 ```bash
 curl --fail-with-body "$MODELDock_BASE_URL/v1/audio/pronunciation" \
@@ -80,17 +82,29 @@ curl --fail-with-body "$MODELDock_BASE_URL/v1/audio/pronunciation" \
   -F 'file=@recording.wav;type=audio/wav'
 ```
 
-HTTP 200 的 JSON 正文与[异步任务的 result](TASKS.md#普通话发音评测--mandarin-pronunciation) 结构相同。直接读取 `score`（0–1）和 `words[].syllables`。当 `retry_recommended=true` 时，`score` 为 `null`，请根据 `audio_issues` 提示重录。录音格式或时长不符合要求返回 400 `invalid_audio`，表单校验失败返回 422 `validation_error`，模型无法解析汉字返回 422 `invalid_reference`。
+省略 `language` 或指定 `zh` 时，`reference_text` 只接受 1–32 个汉字。英语指定 `en`，允许 1–200 个字符，至少一个英文字母，可含数字、空格和常用英文标点。一次评测一种语言。示例中的 `pronunciada-zh` 是已授权的模型名，名称不决定评测语言。
 
-HTTP 200 returns the [async task result](TASKS.md#普通话发音评测--mandarin-pronunciation) directly. Read `score` (0–1) and `words[].syllables` at the top level. When `retry_recommended=true`, `score` is `null`. Use `audio_issues` to request a new recording. Invalid audio format or duration returns 400 `invalid_audio`. Invalid form fields return 422 `validation_error`. If the model cannot interpret the text, it returns 422 `invalid_reference`.
+Omit `language` or use `zh` for 1–32 Han characters. For English, use `en` and 1–200 characters including at least one English letter. Digits, spaces and common punctuation are allowed. Use one language per request. The example model name `pronunciada-zh` does not determine the language.
+
+```bash
+curl --fail-with-body "$MODELDock_BASE_URL/v1/audio/pronunciation" \
+  -H "Authorization: Bearer $MODELDock_API_KEY" \
+  -F 'model=pronunciada-zh' -F 'language=en' \
+  -F 'reference_text=Hello, world!' \
+  -F 'file=@english.wav;type=audio/wav'
+```
+
+HTTP 200 的 JSON 正文与[异步任务的 result](TASKS.md#中英文发音评测--mandarin-and-english-pronunciation) 结构相同。直接读取 `score`（0–1），中文查看 `words[].syllables`，英文查看 `words[].phones` 和 `words[].stress_score`。当 `retry_recommended=true` 时，`score` 为 `null`，请根据 `audio_issues` 提示重录。录音格式或时长不符合要求返回 400 `invalid_audio`，表单校验失败返回 422 `validation_error`，模型无法解析目标文本返回 422 `invalid_reference`。
+
+HTTP 200 returns the [async task result](TASKS.md#中英文发音评测--mandarin-and-english-pronunciation) directly. Read `score` (0–1) and either Mandarin `words[].syllables` or English `words[].phones` and `words[].stress_score`. When `retry_recommended=true`, `score` is `null`. Use `audio_issues` to request a new recording. Invalid audio format or duration returns 400 `invalid_audio`. Invalid form fields return 422 `validation_error`. If the model cannot interpret the text, it returns 422 `invalid_reference`.
 
 ## 异步任务
 
-完整逐接口说明见 [异步任务接口详情 / Async task API reference](TASKS.md)，包含创建、列表、查询、取消和重试的参数和示例。普通话发音评测提交 `capability=pronunciation`、目标汉字和 WAV 文件 ID，也可通过 [MCP](MCP.md) 调用。
+完整逐接口说明见 [异步任务接口详情 / Async task API reference](TASKS.md)，包含创建、列表、查询、取消和重试的参数和示例。发音评测提交 `capability=pronunciation`、可选语言、目标文本和 WAV 文件 ID，也可通过 [MCP](MCP.md) 调用。
 
 工作台 **接入文档 → 接口详情**、Swagger `/docs` 与 `/openapi.json` 均展示当前部署的任务参数。`POST /v1/tasks` 返回 202，使用 `/v1/tasks/{task_id}` 轮询终态。202 仅代表接受请求，执行失败通过 `error` 返回。
 
-See the [complete task reference](TASKS.md) for per-endpoint inputs, responses and examples. For Mandarin assessment, submit `capability=pronunciation`, the reference characters and a WAV file ID, or use [MCP](MCP.md). The console API reference and local Swagger/OpenAPI expose the deployed schemas. A 202 response acknowledges submission. Poll by task ID for the outcome.
+See the [complete task reference](TASKS.md) for per-endpoint inputs, responses and examples. For pronunciation assessment, submit `capability=pronunciation`, the optional language, reference text and a WAV file ID, or use [MCP](MCP.md). The console API reference and local Swagger/OpenAPI expose the deployed schemas. A 202 response acknowledges submission. Poll by task ID for the outcome.
 
 ## 文件
 

@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from modeldock.adapters import REGISTRY, descriptors, operations, validate_adapter
 from modeldock.entities import APIKey, CallLog, Grant, Model, Outbox, Task, User, WebSession
 from modeldock.errors import DockError
+from modeldock.infrastructure.runtime import wake
 from modeldock.model_descriptions import default_model_description
 from modeldock.schemas import (
     KeyInput,
@@ -199,23 +200,28 @@ async def model_action(model_id: str, action: str, request: Request, principal: 
             raise DockError("Model is loading; wait for completion", "model_busy", 409)
         if action in {"enable", "load"}:
             validate_adapter(model.adapter, model.capability, model.config, True)
+        item = None
         if action == "enable":
             model.enabled = True
         elif action == "disable":
             model.enabled = False
-            session.add(Outbox(kind="drain", target_id=model_id))
+            item = Outbox(kind="drain", target_id=model_id)
         elif action == "load":
             if not model.enabled:
                 raise DockError("Enable the model first", "model_disabled", 409)
             if model.state not in {"ready", "loading"}:
                 model.state = "loading"
-                session.add(Outbox(kind="load", target_id=model_id))
+                item = Outbox(kind="load", target_id=model_id)
         else:
             if model.active:
                 raise DockError("Model has in-flight requests", "model_busy", 409)
-            session.add(Outbox(kind="unload", target_id=model_id))
+            item = Outbox(kind="unload", target_id=model_id)
+        if item:
+            session.add(item)
         await session.commit()
-        return model_public(model)
+    if item:
+        await wake(request.app.state.redis, kind=item.kind, target_id=model_id, outbox_id=item.id)
+    return model_public(model)
 
 
 @router.get("/keys")

@@ -57,6 +57,11 @@ def engine_process(tmp_path, monkeypatch):
         " if initial['engine']=='kokoro':\n"
         f"  print(json.dumps({{'audio':{base64.b64encode(wav()).decode()!r}}}),flush=True)\n"
         " elif initial['engine']=='pronunciada':\n"
+        "  if p['payload'].get('language') == 'en':\n"
+        "   print(json.dumps({'language':'en','reference_text':p['payload']['reference_text'],"
+        "'score':0.85,'fluency':0.82,'completeness':1,'retry_recommended':False,'audio_issues':[],"
+        "'words':[{'text':'Hello','score':0.91,'sounds_score':0.93,'omitted':False,'syllables':[],"
+        "'stress_score':0.8,'phones':[{'ipa':'h','score':0.9,'heard':None}]}]}),flush=True); continue\n"
         "  if p['payload']['reference_text'] == '〇':\n"
         "   print(json.dumps({'error':'invalid_reference'}),flush=True); continue\n"
         "  assert p['audio_path'] and p['payload']['reference_text'] == '妈'\n"
@@ -293,6 +298,7 @@ async def test_synchronous_pronunciation_returns_scores_and_stores_recording(sys
         response = await client.post(path, data=data, files=files)
         assert response.status_code == 200, response.text
         result = response.json()
+        assert result["language"] == "zh" and "phones" not in result["words"][0]
         assert result["score"] == 0.9 and result["reference_text"] == "妈"
         assert result["retry_recommended"] is False
         assert result["words"][0]["syllables"][0]["heard_tone"] == 3
@@ -458,14 +464,16 @@ async def test_pronunciation_task_scopes_model_and_recording(system, engine_proc
         assert len(engine_process) == 1
 
 
-def test_pronunciation_returns_retry_for_short_audio(tmp_path):
+@pytest.mark.parametrize("language,text", [("zh", "妈"), ("en", "Hi")])
+def test_pronunciation_returns_retry_for_short_audio(tmp_path, language, text):
     from modeldock.adapters.speech_engine import assess_pronunciation
 
     path = tmp_path / "short.wav"
     path.write_bytes(wav())
-    result = assess_pronunciation(None, str(path), "妈")
+    result = assess_pronunciation(None, str(path), text, language)
     assert result == {
-        "reference_text": "妈",
+        "language": language,
+        "reference_text": text,
         "retry_recommended": True,
         "audio_issues": ["too_short"],
         "score": None,
@@ -499,4 +507,93 @@ def test_pronunciada_uses_only_selected_local_precision(tmp_path, monkeypatch, p
         load_pronunciada(tmp_path, 2, precision)
     (root / filename).touch()
     load_pronunciada(tmp_path, 2, precision)
-    assert captured["precision"] == precision
+    assert captured["precision"] == precision and captured["lang"] == "zh"
+    load_pronunciada(tmp_path, 2, precision, "en")
+    assert captured["precision"] == precision and captured["lang"] == "en"
+    assert captured["model"] == root.name
+
+
+async def test_english_pronunciation_sync_and_async(system, pronunciation_model, engine_process):
+    client, _, _ = system
+    model = "pronunciada-fixture"
+    fields = {"language": "en", "reference_text": "Hello, I'm ready for a well-known story!"}
+    files = {"file": ("english.wav", wav(16000), "audio/wav")}
+    path = "/v1/audio/pronunciation"
+    for invalid in (
+        {"reference_text": "Hello"},
+        {"language": "en", "reference_text": "Hello世界"},
+        {"language": "fr", "reference_text": "Hello"},
+        {"language": "en", "reference_text": "123 !!"},
+        {"language": "en", "reference_text": "a" * 201},
+    ):
+        response = await client.post(path, data={"model": model, **invalid}, files=files)
+        assert response.status_code == 422
+        rejected = await client.post(
+            "/v1/tasks",
+            json={
+                "model": model,
+                "capability": "pronunciation",
+                "parameters": {"file_id": "unused", **invalid},
+            },
+        )
+        assert rejected.status_code == 422
+    assert not engine_process
+    assert (await client.get("/v1/files")).json()["total"] == 0
+    response = await client.post(path, data={"model": model, **fields}, files=files)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["language"] == "en" and result["reference_text"] == fields["reference_text"]
+    assert result["fluency"] == 0.82 and result["completeness"] == 1
+    word = result["words"][0]
+    assert word["phones"][0]["ipa"] == "h" and word["stress_score"] == 0.8
+    assert not word["syllables"]
+    recording = (await client.get("/v1/files")).json()["data"][0]
+    response = await client.post(
+        "/v1/tasks",
+        json={
+            "model": model,
+            "capability": "pronunciation",
+            "parameters": {"file_id": recording["id"], **fields},
+        },
+    )
+    assert response.status_code == 202
+    task = await poll(client, response.json()["id"])
+    assert task["result"] == result
+
+
+def test_speech_engine_switches_language_and_maps_english_scores(tmp_path, monkeypatch):
+    from modeldock.adapters import speech_engine
+    from modeldock.schemas import PronunciationOutput
+
+    path = tmp_path / "speech.wav"
+    path.write_bytes(wav(16000))
+    loads = []
+    phone = SimpleNamespace(ipa="h", prob=0.1, heard="")
+    word = SimpleNamespace(
+        text="Hello", prob=0.6, sounds_prob=0.5, stress_prob=0.84, phones=[phone], omitted=False, syllables=[]
+    )
+    result = SimpleNamespace(prob=0.75, audio={}, words=[word], fluency=0.65, completeness=1)
+
+    def load(root, ncpu, precision, language="zh"):
+        assert (root, ncpu, precision) == (tmp_path, 2, "fp16")
+        loads.append(language)
+        return SimpleNamespace(
+            lang=language,
+            g2p=lambda text: SimpleNamespace(phones=[phone], syllables=[1, 2]),
+            score=lambda audio, ref: result,
+        )
+
+    monkeypatch.setattr(speech_engine, "load_pronunciada", load)
+    engine = speech_engine.SpeechEngine("pronunciada", {"ncpu": 2, "precision": "fp16"}, tmp_path)
+    request = {"audio_path": str(path), "payload": {"reference_text": "Hello", "language": "en"}}
+    assessment = PronunciationOutput.model_validate(engine.infer(request))
+    assert assessment.fluency == 0.65 and assessment.completeness == 1
+    assert assessment.words[0].stress_score == 0.84
+    assert assessment.words[0].phones[0].model_dump() == {"ipa": "h", "score": 0.1, "heard": ""}
+    result.audio = {"issues": ["too_noisy"]}
+    retry = PronunciationOutput.model_validate(engine.infer(request))
+    assert retry.language == "en" and retry.retry_recommended and not retry.words
+    assert retry.score is None and retry.fluency is None and retry.completeness is None
+    request["payload"] = {"reference_text": "妈"}
+    assert engine.infer(request)["language"] == "zh"
+    assert loads == ["zh", "en", "zh"]

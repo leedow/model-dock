@@ -144,7 +144,9 @@ file_id must identify an unexpired PCM WAV owned by the current user. language i
 
 {text: string, mock: boolean}; Mock explicitly returns a simulated transcript.
 
-### 普通话发音评测 / Mandarin pronunciation
+<a id="普通话发音评测--mandarin-pronunciation"></a>
+
+### 中英文发音评测 / Mandarin and English pronunciation
 
 先上传当前用户的 WAV，取得 `id`。录音为 8–96 kHz、单或双声道 PCM WAV，最长 15 秒。
 
@@ -167,14 +169,15 @@ curl "$MODELDock_BASE_URL/v1/files" \
 }
 ```
 
-`parameters.file_id` 和 `reference_text` 均必填。后者接收 1–32 个汉字。提交至 `POST /v1/tasks` 后轮询 `GET /v1/tasks/{task_id}`。下面是一个 `result` 示例。
+`parameters.file_id` 和 `reference_text` 均必填。默认 `parameters.language=zh`，接受 1–32 个汉字。英语使用 `parameters.language=en`，接受 1–200 个字符，至少一个英文字母，可含数字、空格和常用英文标点。提交至 `POST /v1/tasks` 后轮询 `GET /v1/tasks/{task_id}`。下面是一个 `result` 示例。
 
-Both `parameters.file_id` and `reference_text` are required. The text accepts 1–32 Han characters. Submit to `POST /v1/tasks` and poll `GET /v1/tasks/{task_id}`. Example `result`:
+Both `parameters.file_id` and `reference_text` are required. The default `parameters.language=zh` accepts 1–32 Han characters. Use `parameters.language=en` for 1–200 characters with at least one English letter, optionally including digits, spaces and common punctuation. Submit to `POST /v1/tasks` and poll `GET /v1/tasks/{task_id}`. Example `result`:
 
 ```json
 {
   "engine": "pronunciada",
   "mock": false,
+  "language": "zh",
   "reference_text": "妈",
   "score": 0.73,
   "retry_recommended": false,
@@ -188,6 +191,24 @@ Both `parameters.file_id` and `reference_text` are required. The text accepts 1�
   }]
 }
 ```
+
+英语请求示例 / English request
+
+```json
+{
+  "model": "pronunciada-zh",
+  "capability": "pronunciation",
+  "parameters": {
+    "file_id": "842bccfc-6724-43ba-be9f-d1f64a4e8d3a",
+    "language": "en",
+    "reference_text": "Hello, world!"
+  }
+}
+```
+
+英文结果包含 `language: "en"`，沿用整体与逐词评分。每个词的 `syllables` 为空数组，`phones` 按顺序列出目标音素 `ipa`、评分 `score` 和 `heard`（`null` 表示未报告替代音，空字符串表示漏读）。`words[].stress_score` 表示单词重音评分，顶层 `fluency` 和 `completeness` 分别为流利度与完整度。无法评分时省略这些可选字段。
+
+English results include `language: "en"` and the same overall and per-word scores. Each word has empty `syllables` and ordered `phones` with target `ipa`, `score` and `heard` (`null` for no reported substitution, an empty string for a missing sound). Optional `words[].stress_score`, top-level `fluency` and `completeness` are omitted when unavailable.
 
 评分范围为 0–1。声调 1–4 对应四声，5 为轻声，`null` 表示缺少可报告分数或声调。`retry_recommended=true` 时，`audio_issues` 提供原因，例如 `too_short`、`too_noisy` 或 `mostly_silence`，此时整体评分为 `null`、`words` 为空。任务 `succeeded` 表示取得评测响应。
 

@@ -7,7 +7,7 @@ Luna-Aster 的语音能力通过可选 Adapter 接入。默认启动仍只初始
 | `local.sensevoice.asr` | 中、英、日、韩、粤语完整音频转写 | FunASR / SenseVoiceSmall |
 | `local.paraformer.asr` | 中文分块解码，对外提交完整 WAV | FunASR / Paraformer streaming |
 | `local.faster_whisper.asr` | Whisper 转写 | faster-whisper / CTranslate2 权重 |
-| `local.pronunciada.pronunciation` | 普通话发音与声调评测 / Mandarin pronunciation and tone assessment | Pronunciada / ZIPA int8 ONNX |
+| `local.pronunciada.pronunciation` | 普通话和英语发音评测 / Mandarin and English pronunciation assessment | Pronunciada / ZIPA int8 ONNX |
 | `local.kokoro.tts` | 语音合成、WAV、拼接全部生成片段 | Kokoro，默认中文 1.1、zf_001 |
 | `zipvoice.tts` | HTTP 参考音色合成，WAV / base64 JSON | 另行运行的 ZipVoice 服务 |
 | `cosyvoice.tts` | CosyVoice 自部署 HTTP 合成，PCM 转 WAV | 官方 FastAPI runtime，独立部署 |
@@ -15,11 +15,13 @@ Luna-Aster 的语音能力通过可选 Adapter 接入。默认启动仍只初始
 
 源项目的付费 Whisper API、Google SpeechRecognition、gTTS、系统 pyttsx3 本次未新增为 Adapter。ZipVoice 源项目只有 HTTP 客户端，未包含其服务及权重，因此不提供 ZipVoice 主模型下载。Edge 会将合成文本发送给 Microsoft，需要网络。
 
-## 普通话发音评测 / Mandarin pronunciation assessment
+<a id="普通话发音评测--mandarin-pronunciation-assessment"></a>
 
-Pronunciada 在 Runtime Worker 的本地 CPU 子进程评估普通话。输入为 1–32 个汉字及不超过 15 秒的 PCM WAV。默认 Mock 启动和普通开发无需语音权重。
+## 中英文发音评测 / Mandarin and English pronunciation assessment
 
-Pronunciada assesses Mandarin in a local CPU subprocess owned by the Runtime Worker. Submit 1–32 Han characters and up to 15 seconds of PCM WAV. Default Mock startup and regular development require no speech weights.
+Pronunciada 在 Runtime Worker 的本地 CPU 子进程评估普通话或英语。输入为 1–32 个汉字（默认 `zh`）或 1–200 个字符的英语文本（`en`），另附不超过 15 秒的 PCM WAV。两种语言使用同一份 ZIPA 权重，切换语言会在子进程内重新加载评分器，无需新建模型或再次下载权重。默认 Mock 启动和普通开发无需语音权重。
+
+Pronunciada assesses Mandarin or English in a local CPU subprocess owned by the Runtime Worker. Submit 1–32 Han characters (default `zh`) or 1–200 characters of English text (`en`) and up to 15 seconds of PCM WAV. Changing languages reloads the scorer in the subprocess using the same ZIPA files. No extra model configuration or download is needed. Default Mock startup and regular development require no speech weights.
 
 在 **模型管理 → 主模型下载** 选择 **Pronunciada · INT8、FP16 或 FP32**。下载完成后可创建对应的停用模型配置，也可等待既有模型任务结束并卸载，再编辑它的 **Pronunciada 权重版本**。编辑器会自动为后台下载的权重更新目录。使用自定义共享缓存时保留原路径。旧配置省略 `precision` 时使用 INT8。各版本可并存，切换时请先下载目标版本。
 
@@ -49,13 +51,13 @@ docker compose run --rm --no-deps -e PRONUNCIADA_CACHE=/models/pronunciation/pro
 docker compose up -d
 ```
 
-在 **模型管理** 添加模型 `pronunciada-zh`，能力选 **发音评测**，适配器用 `local.pronunciada.pronunciation`，设备选 `cpu`，配置填 `{"model_path":"pronunciation/pronunciada"}`。准备完成后启用并授权。Worker 从本地缓存加载，缺少依赖或文件时分别返回 `speech_dependencies_missing` 或 `model_files_missing`。在 **在线测试 → 发音评测** 输入汉字，录一段或上传 WAV，再提交完整录音。
+在 **模型管理** 添加模型 `pronunciada-zh`，能力选 **发音评测**，适配器用 `local.pronunciada.pronunciation`，设备选 `cpu`，配置填 `{"model_path":"pronunciation/pronunciada"}`。准备完成后启用并授权。Worker 从本地缓存加载，缺少依赖或文件时分别返回 `speech_dependencies_missing` 或 `model_files_missing`。在 **在线测试 → 发音评测** 选择评测语言，输入目标文本，录一段或上传 WAV，再提交完整录音。
 
-In **Models**, add `pronunciada-zh` with capability **Pronunciation assessment**, adapter `local.pronunciada.pronunciation`, device `cpu`, and config `{"model_path":"pronunciation/pronunciada"}`. Enable and grant access after preparation. The Worker loads from its local cache and reports `speech_dependencies_missing` or `model_files_missing` when setup is incomplete. In **Playground → Pronunciation assessment**, enter Han text, record or upload a WAV, and submit the complete clip.
+In **Models**, add `pronunciada-zh` with capability **Pronunciation assessment**, adapter `local.pronunciada.pronunciation`, device `cpu`, and config `{"model_path":"pronunciation/pronunciada"}`. Enable and grant access after preparation. The Worker loads from its local cache and reports `speech_dependencies_missing` or `model_files_missing` when setup is incomplete. In **Playground → Pronunciation assessment**, select the language, enter the reference text, record or upload a WAV, and submit the complete clip.
 
-结果显示整体评分、词和声调明细。音频质量不足时提示重录。多音字由 Pronunciada 根据文本选读音，可以用词语提供上下文。评分阈值需要用目标年龄段的录音验证。需要直接拿到评分时，使用[同步 API](API.md#同步发音评测--synchronous-pronunciation-assessment)，一次提交目标汉字和 WAV。后台评测可通过[任务 API](TASKS.md#普通话发音评测--mandarin-pronunciation) 或 [MCP](MCP.md) 调用。
+结果显示整体和逐词评分。中文显示声调，英文显示音素、单词重音、流利度和完整度。音频质量不足时提示重录。多音字由 Pronunciada 根据文本选读音，可以用词语提供上下文。评分阈值需要用目标年龄段的录音验证。需要直接拿到评分时，使用[同步 API](API.md#同步发音评测--synchronous-pronunciation-assessment)，一次提交目标文本和 WAV。后台评测可通过[任务 API](TASKS.md#中英文发音评测--mandarin-and-english-pronunciation) 或 [MCP](MCP.md) 调用。
 
-Results contain an overall score with word and tone details. Poor-quality audio prompts another recording. Pronunciada chooses readings from the reference text, so use a word for context if a character has multiple readings. Validate scoring thresholds on recordings from the target age group. For a direct response, send the text and WAV together to the [synchronous API](API.md#同步发音评测--synchronous-pronunciation-assessment). For background assessment, use the [task API](TASKS.md#普通话发音评测--mandarin-pronunciation) or [MCP](MCP.md).
+Results include overall and word scores, plus Mandarin tones or English phones, stress, fluency and completeness. Poor-quality audio prompts another recording. Pronunciada chooses readings from the reference text, so use a word for context if a character has multiple readings. Validate scoring thresholds on recordings from the target age group. For a direct response, send the text and WAV together to the [synchronous API](API.md#同步发音评测--synchronous-pronunciation-assessment). For background assessment, use the [task API](TASKS.md#中英文发音评测--mandarin-and-english-pronunciation) or [MCP](MCP.md).
 
 ## 后台下载与启用
 

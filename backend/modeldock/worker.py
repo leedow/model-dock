@@ -7,11 +7,12 @@ import logging
 import signal
 import time
 from collections import defaultdict
+from collections.abc import Awaitable, Callable, Coroutine
 from types import SimpleNamespace
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, func, select, update
 
 from modeldock.adapters import REGISTRY
 from modeldock.adapters.base import BaseAdapter, ExecutionContext, InputFile, StreamEvent, execution_context
@@ -23,7 +24,15 @@ from modeldock.db import Session
 from modeldock.entities import CallLog, Model, Outbox, StoredFile, Task, WebSession, uid
 from modeldock.errors import DockError
 from modeldock.infrastructure.resources import CudaResourceProvider, MockResourceProvider
-from modeldock.infrastructure.runtime import COMMAND_STREAM, LEASE_KEY, SNAPSHOT_KEY
+from modeldock.infrastructure.runtime import (
+    COMMAND_STREAM,
+    LEASE_KEY,
+    SNAPSHOT_KEY,
+    notify_terminal,
+    publish_event,
+    wake,
+)
+from modeldock.infrastructure.scheduler import ModelQueue, Pending
 from modeldock.infrastructure.storage import LocalFileStorage
 from modeldock.services.files import file_is_busy, input_file_ids, public_file, save_file
 from modeldock.services.model_downloads import DownloadManager
@@ -37,22 +46,28 @@ class Worker:
     def __init__(self, sessions: Any, redis: Any, settings: Any, storage: Any):
         self.sessions, self.redis, self.settings, self.storage = sessions, redis, settings, storage
         self.id = uid()
-        self._started_at = time.time()
         self.state = SimpleNamespace(sessions=sessions, redis=redis, settings=settings, storage=storage)
         self.adapters: dict[str, BaseAdapter] = {}
         self.models: dict[str, Model] = {}
         self.active: dict[str, int] = defaultdict(int)
         self.last_used: dict[str, float] = {}
-        self.semaphores: dict[str, asyncio.Semaphore] = {}
-        self.semaphore_limits: dict[str, int] = {}
-        self.resource_lock = asyncio.Lock()
+        self.model_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.device_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.reservations: dict[str, Model] = {}
+        self.reservation_changes: dict[str, asyncio.Event] = {}
+        self.queues: dict[str, ModelQueue] = {}
+        self.waiting: dict[str, tuple[str, Pending]] = {}
+        self.draining: dict[str, asyncio.Event] = {}
+        self.dispatch_lock = asyncio.Lock()
+        self.cancellable: set[str] = set()
+        self.cancel_pending: set[str] = set()
         self.jobs: dict[str, asyncio.Task[None]] = {}
+        self.finalizers: set[asyncio.Task[None]] = set()
         self.controls: set[asyncio.Task[None]] = set()
         self.stop = asyncio.Event()
         self.resources = MockResourceProvider(settings.virtual_gpu_mb)
         self.cuda = CudaResourceProvider() if settings.gpu_enabled else None
         self.last_renewal = time.monotonic()
-        self.last_maintenance = 0.0
 
     async def start(self) -> None:
         acquired = await self.redis.set(LEASE_KEY, self.id, nx=True, ex=self.settings.worker_lease_seconds)
@@ -64,25 +79,31 @@ class Worker:
             await session.execute(update(Model).values(state="unloaded", active=0))
             # Control commands are obsolete after restart; only tasks are recovered.
             await session.execute(update(Outbox).where(Outbox.kind != "task").values(delivered=True))
-            await session.execute(
-                update(Task)
-                .where(Task.status == "running")
-                .values(
-                    status="failed",
-                    finished_at=time.time(),
-                    error={
-                        "message": "Runtime lost during inference; retry explicitly",
-                        "type": "server_error",
-                        "param": None,
-                        "code": "worker_lost",
-                    },
+            lost = list(
+                await session.scalars(
+                    update(Task)
+                    .where(Task.status == "running")
+                    .values(
+                        status="failed",
+                        finished_at=time.time(),
+                        error={
+                            "message": "Runtime lost during inference; retry explicitly",
+                            "type": "server_error",
+                            "param": None,
+                            "code": "worker_lost",
+                        },
+                    )
+                    .returning(Task.id)
                 )
             )
-            queued = list(await session.scalars(select(Task).where(Task.status == "queued")))
-            for task in queued:
-                session.add(Outbox(kind="task", target_id=task.id))
             await session.commit()
+        if lost:
+            self.finalize(self.notify_lost(lost))
         await self.publish_snapshot()
+
+    async def notify_lost(self, lost: list[str]) -> None:
+        for task_id in lost:
+            await notify_terminal(self.redis, task_id, "failed")
 
     async def publish_snapshot(self) -> None:
         used = sum(m.memory_mb for m in self.models.values() if m.device == "virtual:0")
@@ -101,32 +122,60 @@ class Worker:
             await session.execute(update(Model).where(Model.id == model_id).values(**values))
             await session.commit()
 
-    async def _unload_locked(self, model_id: str) -> None:
+    async def _unload_locked(self, model_id: str, *, disabled_only: bool = False) -> None:
         if self.active[model_id]:
             raise DockError("Model has in-flight requests", "model_busy", 409)
-        await self.model_state(model_id, state="unloading")
+        # A delayed drain or maintenance snapshot may predate a later enable.
+        # Check the live flag in the same write that starts the unload.
+        async with self.sessions() as session:
+            transition = update(Model).where(Model.id == model_id)
+            if disabled_only:
+                transition = transition.where(Model.enabled.is_(False))
+            if await session.scalar(transition.values(state="unloading").returning(Model.id)) is None:
+                return
+            await session.commit()
         adapter = self.adapters.get(model_id)
         if adapter:
             await adapter.unload()
         self.adapters.pop(model_id, None)
         self.models.pop(model_id, None)
-        await self.model_state(model_id, state="unloaded", active=0, last_error=None)
+        self.last_used.pop(model_id, None)
+        await self.model_state(model_id, state="unloaded", last_error=None)
 
-    async def _ensure_capacity(self, model: Model) -> None:
+    async def _reserve(self, model: Model) -> None:
+        while True:
+            async with self.device_locks[model.device]:
+                changed = await self._ensure_capacity(model)
+                if changed is None:
+                    self.reservations[model.id] = model
+                    return
+            # Only ambiguous CUDA samples need to wait. Other loaders can still
+            # reserve space on this device while the current engine starts.
+            await changed.wait()
+
+    def _release_reservation(self, model_id: str) -> None:
+        if model := self.reservations.pop(model_id, None):
+            if changed := self.reservation_changes.pop(model.device, None):
+                changed.set()
+
+    async def _ensure_capacity(self, model: Model) -> asyncio.Event | None:
         if model.device == "cpu":
-            return
+            return None
         cuda = model.device.startswith("cuda:")
         if cuda and self.cuda is None:
             raise DockError("Enable MODELDock_GPU_ENABLED for CUDA models", "gpu_disabled", 503)
 
-        async def available() -> int:
-            reserved = sum(m.memory_mb for m in self.models.values() if m.device == model.device)
+        async def available() -> int | asyncio.Event:
+            if cuda:
+                assert self.cuda is not None
+                await self.cuda.refresh()
+            pending = sum(m.memory_mb for m in self.reservations.values() if m.device == model.device)
+            reserved = pending + sum(m.memory_mb for m in self.models.values() if m.device == model.device)
             if not cuda:
                 if model.memory_mb > self.settings.virtual_gpu_mb:
                     raise DockError("Model exceeds virtual GPU capacity", "resource_exhausted", 503)
                 return self.settings.virtual_gpu_mb - reserved
             assert self.cuda is not None
-            await self.cuda.refresh()
             device = next((d for d in self.cuda.devices if d["id"] == model.device), None)
             if device is None:
                 raise DockError(
@@ -136,31 +185,48 @@ class Worker:
                 )
             if model.memory_mb > device["total_mb"] - self.settings.gpu_reserve_mb:
                 raise DockError("Model exceeds CUDA device capacity", "resource_exhausted", 503)
-            return min(device["free_mb"], device["total_mb"] - reserved) - self.settings.gpu_reserve_mb
+            budget = device["total_mb"] - reserved - self.settings.gpu_reserve_mb
+            free = device["free_mb"] - self.settings.gpu_reserve_mb
+            # A pending engine may already be reflected in the driver's reading.
+            # Re-probe on completion before evicting or rejecting in that case.
+            if free - pending < model.memory_mb <= min(free, budget):
+                return self.reservation_changes.setdefault(model.device, asyncio.Event())
+            return min(free - pending, budget)
 
         remaining = await available()
         for candidate in sorted(list(self.models), key=lambda key: self.last_used.get(key, 0)):
+            if isinstance(remaining, asyncio.Event):
+                return remaining
             if remaining >= model.memory_mb:
                 break
-            if self.models[candidate].device == model.device and self.active[candidate] == 0:
-                await self._unload_locked(candidate)
+            other = self.models.get(candidate)
+            lock = self.model_locks[candidate]
+            # Never wait for another loader while holding a device lock.
+            if other and other.device == model.device and not self.active[candidate] and not lock.locked():
+                async with lock:
+                    await self._unload_locked(candidate)
                 remaining = await available()
+        if isinstance(remaining, asyncio.Event):
+            return remaining
         if remaining < model.memory_mb:
             raise DockError("Insufficient memory on selected device", "resource_exhausted", 503)
+        return None
 
     async def load(self, model: Model, *, control: bool = False) -> BaseAdapter | None:
-        async with self.resource_lock:
-            existing = self.adapters.get(model.id)
+        # A cancelled loading transaction expires its ORM instance on rollback.
+        model_id = model.id
+        async with self.model_locks[model_id]:
+            existing = self.adapters.get(model_id)
             if existing is not None:
                 if not isinstance(existing, LlamaChatAdapter) or await existing.health():
                     return existing
                 await existing.unload()
-                self.adapters.pop(model.id)
-                self.models.pop(model.id)
+                self.adapters.pop(model_id)
+                self.models.pop(model_id)
             adapter: BaseAdapter | None = None
             try:
                 async with self.sessions() as session:
-                    current = await session.get(Model, model.id)
+                    current = await session.get(Model, model_id)
                     if current is None:
                         raise DockError("Model not found", "not_found", 404)
                     model = await lock_model(session, current)
@@ -187,23 +253,28 @@ class Worker:
                         )
                     model.state, model.last_error = "loading", None
                     await session.commit()
-                await self._ensure_capacity(model)
+                if model.device != "cpu":
+                    await self._reserve(model)
                 await adapter.load()
                 if not await adapter.health():
                     raise DockError("Adapter health check failed", "adapter_unhealthy", 503)
+                await self.model_state(model_id, state="ready", last_error=None)
             except BaseException as exc:
-                if adapter:
-                    await adapter.unload()
+                try:
+                    if adapter:
+                        await adapter.unload()
+                finally:
+                    self._release_reservation(model_id)
                 message = (
                     exc.error["message"]
                     if isinstance(adapter, LlamaChatAdapter) and isinstance(exc, DockError)
                     else "Model loading failed"
                 )
-                await self.model_state(model.id, state="error", last_error=message)
+                await self.model_state(model_id, state="error", last_error=message)
                 raise
-            self.adapters[model.id], self.models[model.id] = adapter, model
-            self.last_used[model.id] = time.time()
-            await self.model_state(model.id, state="ready", last_error=None)
+            self.adapters[model_id], self.models[model_id] = adapter, model
+            self._release_reservation(model_id)
+            self.last_used[model_id] = time.time()
             return adapter
 
     async def control(self, kind: str, model_id: str) -> None:
@@ -215,134 +286,148 @@ class Worker:
             if kind == "load":
                 await asyncio.wait_for(self.load(model, control=True), timeout=model.timeout_seconds)
             elif kind in {"unload", "drain"}:
-                if kind == "drain":
-                    while self.active[model_id] and not self.stop.is_set():
-                        await asyncio.sleep(0.1)
-                async with self.resource_lock:
-                    await self._unload_locked(model_id)
+                if kind == "drain" and self.active[model_id]:
+                    await self.draining.setdefault(model_id, asyncio.Event()).wait()
+                async with self.model_locks[model_id]:
+                    await self._unload_locked(model_id, disabled_only=kind == "drain")
         except DockError as exc:
             await self.model_state(model_id, last_error=exc.error["message"])
         except Exception:
             logger.exception("model_control_failed", extra={"model_id": model_id})
             await self.model_state(model_id, state="error", last_error="Runtime control failed")
 
-    async def event(self, task_id: str, event: dict[str, Any]) -> None:
-        key = f"modeldock:events:{task_id}"
-        await self.redis.xadd(key, {"data": json.dumps(event, ensure_ascii=False)}, maxlen=20000)
-        await self.redis.expire(key, 3600)
-
-    async def execute(self, task_id: str) -> None:
+    async def execute(self, item: Pending) -> None:
+        task_id = item.task_id
         task = None
         model = None
-        acquired = False
         ctx = None
         token = None
         saved_files = []
         successful = False
+        claimed = False
         try:
             async with self.sessions() as session:
-                claimed = await session.execute(
+                task = await session.scalar(
                     update(Task)
                     .where(Task.id == task_id, Task.status == "queued")
-                    .values(status="running", started_at=time.time(), worker_id=self.id)
+                    .values(status="running", started_at=time.time(), worker_id=self.id, progress=20)
+                    .returning(Task)
+                )
+                if task is None:
+                    return
+                model = await session.scalar(
+                    update(Model)
+                    .where(Model.id == task.model_id)
+                    .values(active=Model.active + 1)
+                    .returning(Model)
                 )
                 await session.commit()
-                if claimed.rowcount != 1:
-                    return
-                task = await session.get(Task, task_id)
-                model = await session.get(Model, task.model_id)
-            if task.expires_at <= time.time():
-                raise DockError("Queued task expired before execution", "task_expired", 410)
+                claimed = True
             if model is None or not model.enabled:
                 raise DockError("Model disabled before execution", "model_disabled", 409)
-            # Preserve the same gate across unload/reload while callers may still be waiting.
-            if self.semaphore_limits.get(model.id) != model.concurrency:
-                self.semaphores[model.id] = asyncio.Semaphore(model.concurrency)
-                self.semaphore_limits[model.id] = model.concurrency
-            semaphore = self.semaphores[model.id]
-            async with asyncio.timeout(model.timeout_seconds):
-                async with semaphore:
-                    self.active[model.id] += 1
-                    acquired = True
-                    await self.model_state(model.id, active=self.active[model.id])
-                    adapter = await self.load(model)
-                    assert adapter is not None
+            if task.expires_at <= time.time():
+                raise DockError("Queued task expired before execution", "task_expired", 410)
+            self.cancellable.add(task_id)
+            if task_id in self.cancel_pending or self.stop.is_set():
+                raise asyncio.CancelledError
+            remaining = item.deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(remaining):
+                start_load = time.monotonic()
+                adapter = await self.load(model)
+                assert adapter is not None
+                load_ms = (time.monotonic() - start_load) * 1000
+
+                async def update_metadata(values: dict[str, Any]) -> None:
                     async with self.sessions() as session:
-                        await session.execute(update(Task).where(Task.id == task_id).values(progress=20))
-                        await session.commit()
-
-                    async def update_metadata(values: dict[str, Any]) -> None:
-                        async with self.sessions() as session:
-                            row = await session.get(Task, task_id)
-                            if row and row.worker_id == self.id:
-                                row.execution_metadata = {**(row.execution_metadata or {}), **values}
-                                await session.commit()
-
-                    async with self.sessions() as session:
-                        inputs = {}
-                        for file_id in input_file_ids(task.payload):
-                            file_row = await session.get(StoredFile, file_id)
-                            if not file_row or file_row.user_id != task.user_id:
-                                raise DockError("Input file unavailable", "not_found", 404)
-                            inputs[file_id] = InputFile(
-                                file_row.filename, file_row.media_type, self.storage.path(file_id)
-                            )
-
-                    async def report_progress(progress: int) -> None:
-                        async with self.sessions() as session:
-                            await session.execute(
-                                update(Task)
-                                .where(
-                                    Task.id == task_id, Task.worker_id == self.id, Task.status == "running"
-                                )
-                                .values(progress=max(20, min(99, progress)))
-                            )
+                        row = await session.get(Task, task_id)
+                        if row and row.worker_id == self.id:
+                            row.execution_metadata = {**(row.execution_metadata or {}), **values}
                             await session.commit()
 
-                    ctx = ExecutionContext(task_id, inputs, update_metadata, report_progress=report_progress)
-                    token = execution_context.set(ctx)
-                    if task.payload.get("stream"):
-                        fragments = []
-                        async with contextlib.aclosing(adapter.stream(task.payload)) as stream:
-                            async for fragment in stream:
-                                if isinstance(fragment, StreamEvent):
-                                    if fragment.usage is not None:
-                                        ctx.usage = fragment.usage
-                                    if fragment.finish_reason:
-                                        ctx.finish_reason = fragment.finish_reason
-                                    fragment = fragment.text
-                                if fragment:
-                                    fragments.append(fragment)
-                                    await self.event(task_id, {"delta": fragment})
-                        text = "".join(fragments)
-                        data: dict[str, Any] = {
-                            "text": text,
-                            "usage": ctx.usage
-                            or adapter.usage(task.payload, text)
-                            or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-                            "finish_reason": ctx.finish_reason,
-                            "usage_estimated": not bool(ctx.usage),
-                        }
-                    else:
-                        result = await adapter.infer(task.payload)
-                        data = dict(result.data)
-                        files = []
-                        for artifact in result.artifacts:
-                            file = await save_file(
-                                self.state,
-                                task.user_id,
-                                artifact.filename,
-                                artifact.media_type,
-                                artifact.path if artifact.path is not None else artifact.content,
-                                task_id,
+                inputs = {}
+                ids = input_file_ids(task.payload)
+                if ids:
+                    async with self.sessions() as session:
+                        rows = await session.scalars(
+                            select(StoredFile).where(
+                                StoredFile.id.in_(ids), StoredFile.user_id == task.user_id
                             )
-                            saved_files.append(file.id)
-                            files.append(public_file(file))
-                        if files:
-                            data["files"] = files
-                    await self.finish(task_id, "succeeded", result=data)
-                    successful = True
-                    await self.event(task_id, {"done": True})
+                        )
+                        for file_row in rows:
+                            inputs[file_row.id] = InputFile(
+                                file_row.filename, file_row.media_type, self.storage.path(file_row.id)
+                            )
+                    if set(inputs) != set(ids):
+                        raise DockError("Input file unavailable", "not_found", 404)
+
+                async def report_progress(progress: int) -> None:
+                    async with self.sessions() as session:
+                        await session.execute(
+                            update(Task)
+                            .where(Task.id == task_id, Task.worker_id == self.id, Task.status == "running")
+                            .values(progress=max(20, min(99, progress)))
+                        )
+                        await session.commit()
+
+                ctx = ExecutionContext(task_id, inputs, update_metadata, report_progress=report_progress)
+                token = execution_context.set(ctx)
+                inference_start = time.monotonic()
+                if task.payload.get("stream"):
+                    fragments = []
+                    async with contextlib.aclosing(adapter.stream(task.payload)) as stream:
+                        async for fragment in stream:
+                            if isinstance(fragment, StreamEvent):
+                                if fragment.usage is not None:
+                                    ctx.usage = fragment.usage
+                                if fragment.finish_reason:
+                                    ctx.finish_reason = fragment.finish_reason
+                                fragment = fragment.text
+                            if fragment:
+                                fragments.append(fragment)
+                                await publish_event(self.redis, task_id, {"delta": fragment})
+                    inference_end = time.monotonic()
+                    text = "".join(fragments)
+                    data: dict[str, Any] = {
+                        "text": text,
+                        "usage": ctx.usage
+                        or adapter.usage(task.payload, text)
+                        or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                        "finish_reason": ctx.finish_reason,
+                        "usage_estimated": not bool(ctx.usage),
+                    }
+                else:
+                    result = await adapter.infer(task.payload)
+                    inference_end = time.monotonic()
+                    data = dict(result.data)
+                    files = []
+                    for artifact in result.artifacts:
+                        file = await save_file(
+                            self.state,
+                            task.user_id,
+                            artifact.filename,
+                            artifact.media_type,
+                            artifact.path if artifact.path is not None else artifact.content,
+                            task_id,
+                        )
+                        saved_files.append(file.id)
+                        files.append(public_file(file))
+                    if files:
+                        data["files"] = files
+            self.cancellable.discard(task_id)
+            successful = await self.finish(task_id, "succeeded", result=data)
+            logger.info(
+                "inference",
+                extra={
+                    "task_id": task_id,
+                    "model_id": model.id,
+                    "request_id": task.request_id,
+                    "queue_ms": round(max(0, (task.started_at or time.time()) - item.received_at) * 1000, 3),
+                    "load_ms": round(load_ms, 3),
+                    "inference_ms": round((inference_end - inference_start) * 1000, 3),
+                },
+            )
         except asyncio.CancelledError:
             if task:
                 cancelling_adapter = self.adapters.get(task.model_id)
@@ -361,6 +446,12 @@ class Worker:
                 )
             # Cancellation belongs to this job, not the worker loop.
         except TimeoutError:
+            if not claimed:
+                # The claim transaction rolled back. Recovery rechecks queued
+                # state independently of the original notification.
+                logger.warning("claim_timeout", extra={"task_id": task_id})
+                return
+            self.cancellable.discard(task_id)
             if task and (timed_adapter := self.adapters.get(task.model_id)):
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(timed_adapter.cancel(task_id), 5)
@@ -375,11 +466,15 @@ class Worker:
                 },
             )
         except DockError as exc:
+            self.cancellable.discard(task_id)
             if task and (failed_adapter := self.adapters.get(task.model_id)):
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(failed_adapter.cancel(task_id), 5)
             await self.finish(task_id, "failed", error=exc.error)
         except Exception:
+            if not claimed:
+                raise
+            self.cancellable.discard(task_id)
             logger.error("inference_failed", extra={"task_id": task_id})
             await self.finish(
                 task_id,
@@ -404,100 +499,342 @@ class Worker:
             if token is not None:
                 execution_context.reset(token)
             if (
-                task
+                claimed
+                and task
                 and (completed_adapter := self.adapters.get(task.model_id))
                 and hasattr(completed_adapter, "release")
             ):
                 completed_adapter.release(task_id)
-            if model and acquired:
-                self.active[model.id] -= 1
+            if claimed and model and model.id in self.models:
                 self.last_used[model.id] = time.time()
-                await self.model_state(model.id, active=self.active[model.id], last_used=time.time())
-                if isinstance(self.adapters.get(model.id), LlamaChatAdapter):
-                    async with self.resource_lock:
-                        local = self.adapters.get(model.id)
-                        if (
-                            isinstance(local, LlamaChatAdapter)
-                            and not self.active[model.id]
-                            and not await local.health()
-                        ):
-                            await self._unload_locked(model.id)
 
-    async def finish(self, task_id: str, status: str, **values: Any) -> None:
+    async def finish(self, task_id: str, status: str, **values: Any) -> bool:
+        started = time.monotonic()
+        if status == "succeeded":
+            values["progress"] = 100
         async with self.sessions() as session:
-            task = await session.get(Task, task_id)
-            if task is None or task.status in TERMINAL:
-                return
-            # Worker ownership is checked on every terminal write, fencing a lost predecessor.
-            if task.worker_id != self.id:
-                return
-            task.status, task.finished_at = status, time.time()
-            task.progress = 100 if status == "succeeded" else task.progress
-            for key, value in values.items():
-                setattr(task, key, value)
-            await session.commit()
-        await record_task_log(self.state, task)
-
-    async def dispatch_outbox(self) -> None:
-        async with self.sessions() as session:
-            messages = list(
-                await session.scalars(select(Outbox).where(Outbox.delivered.is_(False)).limit(100))
+            task = await session.scalar(
+                update(Task)
+                .where(Task.id == task_id, Task.status == "running", Task.worker_id == self.id)
+                .values(status=status, finished_at=time.time(), **values)
+                .returning(Task)
             )
-            for item in messages:
-                await self.redis.xadd(
-                    COMMAND_STREAM, {"kind": item.kind, "target_id": item.target_id}, maxlen=10000
-                )
-                item.delivered = True
+            if task is None:
+                return False
+            await session.execute(
+                update(Model)
+                .where(Model.id == task.model_id)
+                .values(active=Model.active - 1, last_used=time.time())
+            )
             await session.commit()
+        persist_ms = (time.monotonic() - started) * 1000
+        self.finalize(self.publish_result(task, time.time()))
+        logger.info(
+            "task_persisted", extra={"task_id": task_id, "status": status, "persist_ms": round(persist_ms, 3)}
+        )
+        return True
+
+    def finalize(self, operation: Coroutine[Any, Any, None]) -> None:
+        # Only committed work belongs here. Drain before relinquishing the lease.
+        job = asyncio.create_task(operation)
+        self.finalizers.add(job)
+        job.add_done_callback(self.finalizers.discard)
+
+    async def publish_result(self, task: Task, committed: float) -> None:
+        await notify_terminal(self.redis, task.id, task.status, committed)
+        await self.write_log(task)
+
+    async def write_log(self, task: Task) -> None:
+        try:
+            await record_task_log(self.state, task)
+        except Exception:
+            # Maintenance retries missing records independently of inference.
+            logger.warning("log_deferred", extra={"task_id": task.id})
+
+    def schedule(self, model_id: str) -> None:
+        queue = self.queues[model_id]
+        while (
+            not self.stop.is_set()
+            and self.active[model_id] < queue.limit
+            and (item := queue.take()) is not None
+        ):
+            self.waiting.pop(item.task_id)
+            self.active[model_id] += 1
+            self.jobs[item.task_id] = asyncio.create_task(self.run_job(model_id, item))
+
+    async def run_job(self, model_id: str, item: Pending) -> None:
+        try:
+            await self.execute(item)
+        except Exception:
+            logger.exception("job_failed", extra={"task_id": item.task_id})
+        finally:
+            self.cancellable.discard(item.task_id)
+            self.cancel_pending.discard(item.task_id)
+            self.jobs.pop(item.task_id, None)
+            self.active[model_id] -= 1
+            if not self.active[model_id] and (event := self.draining.pop(model_id, None)):
+                event.set()
+            self.schedule(model_id)
+
+    def cancel(self, task_id: str) -> None:
+        waiting = self.waiting.pop(task_id, None)
+        if waiting:
+            model_id, item = waiting
+            self.queues[model_id].discard(item)
+        if job := self.jobs.get(task_id):
+            # Never interrupt a claim/terminal transaction. Observe cancellation after claim.
+            self.cancel_pending.add(task_id)
+            if task_id in self.cancellable and not job.cancelling():
+                job.cancel()
+
+    async def dispatch_outbox(self, hints: dict[str, float] | None = None) -> None:
+        # Hints wake the Worker. Read the whole undelivered snapshot so neither
+        # Redis nor SQL page boundaries can split competing tasks before admission.
+        async with self.dispatch_lock, self.sessions() as session:
+            pending = select(Outbox.id, Outbox.kind, Outbox.target_id).where(Outbox.delivered.is_(False))
+            fields = (
+                Task.model_id,
+                Task.created_at,
+                Task.scheduling_class,
+                Model.adapter,
+                Model.concurrency,
+                Model.timeout_seconds,
+            )
+            if hints is None:
+                # A rolled-back claim may leave a queued task with an already
+                # delivered (or expired) outbox row. Reconcile from Task directly.
+                # Read the outbox first so we never acknowledge a newer submission.
+                messages = (await session.execute(pending)).all()
+                queued = set(await session.scalars(select(Task.id).where(Task.status == "queued")))
+                for task_id in self.waiting.keys() - queued:
+                    self.cancel(task_id)
+                missing = list(queued.difference(self.waiting, self.jobs))
+                tasks = []
+                for offset in range(0, len(missing), 500):
+                    tasks.extend(
+                        await session.execute(
+                            select(Task.id, *fields)
+                            .join(Model, Model.id == Task.model_id)
+                            .where(Task.status == "queued", Task.id.in_(missing[offset : offset + 500]))
+                        )
+                    )
+            else:
+                rows = (
+                    await session.execute(
+                        pending.add_columns(*fields)
+                        .outerjoin(
+                            Task,
+                            and_(Outbox.kind == "task", Outbox.target_id == Task.id, Task.status == "queued"),
+                        )
+                        .outerjoin(Model, Model.id == Task.model_id)
+                    )
+                ).all()
+                messages = [row[:3] for row in rows]
+                tasks = [row[2:] for row in rows if row.model_id is not None]
+
+            committed = {}
+            for outbox_id, kind, target in messages:
+                if kind == "task":
+                    if hints and outbox_id in hints:
+                        committed[target] = hints[outbox_id]
+                else:
+                    job = asyncio.create_task(self.control(kind, target))
+                    self.controls.add(job)
+                    job.add_done_callback(self.controls.discard)
+
+            touched = set()
+            for target, model_id, created, priority, adapter, limit, timeout in tasks:
+                if target in self.jobs or target in self.waiting:
+                    continue
+                cls = REGISTRY.get(adapter)
+                if cls and issubclass(cls, LocalSpeechAdapter):
+                    limit = 1
+                queue = self.queues.setdefault(model_id, ModelQueue(limit))
+                queue.limit = limit
+                now = time.time()
+                item = Pending(created, target, priority == "realtime", now, created + timeout)
+                self.waiting[target] = (model_id, item)
+                queue.push(item)
+                touched.add(model_id)
+                logger.info(
+                    "task_dispatched",
+                    extra={
+                        "task_id": target,
+                        "model_id": model_id,
+                        "dispatch_ms": round(max(0, now - committed.get(target, created)) * 1000, 3),
+                    },
+                )
+            for key in touched:
+                self.schedule(key)
+            if messages:
+                ids = [row[0] for row in messages]
+                for offset in range(0, len(ids), 500):
+                    await session.execute(
+                        update(Outbox).where(Outbox.id.in_(ids[offset : offset + 500])).values(delivered=True)
+                    )
+                await session.commit()
+                if hints is None:
+                    logger.info("outbox_recovered", extra={"count": len(messages)})
+
+    async def recover(self) -> None:
+        await self.dispatch_outbox()
+
+    async def check_cancellations(self) -> None:
+        now = time.time()
+        async with self.sessions() as session:
+            ids = await session.scalars(
+                select(Task.id).where(
+                    Task.status == "running", Task.cancel_requested.is_(True), Task.worker_id == self.id
+                )
+            )
+            for task_id in ids:
+                self.cancel(task_id)
+        expired = [key for key, (_, item) in self.waiting.items() if item.deadline <= now]
+        for offset in range(0, len(expired), 100):
+            async with self.sessions() as session:
+                failed = list(
+                    await session.scalars(
+                        update(Task)
+                        .where(Task.id.in_(expired[offset : offset + 100]), Task.status == "queued")
+                        .values(
+                            status="failed",
+                            finished_at=now,
+                            error={
+                                "message": "Inference timed out",
+                                "code": "timeout",
+                                "type": "server_error",
+                                "param": None,
+                            },
+                        )
+                        .returning(Task.id)
+                    )
+                )
+                await session.commit()
+            for task_id in failed:
+                if task_id in self.waiting:
+                    self.cancel(task_id)
+                self.finalize(notify_terminal(self.redis, task_id, "failed"))
+
+    async def monitor_models(self) -> None:
+        while not self.stop.is_set():
+            try:
+                await self.maintain_models()
+            except Exception:
+                logger.exception("model_maintenance_retry")
+            # Also wake at the first idle deadline between routine health checks.
+            now = time.time()
+            due = (
+                self.last_used[key] + model.idle_seconds - now
+                for key, model in self.models.items()
+                if key in self.last_used and not self.active[key]
+            )
+            await asyncio.sleep(min((delay for delay in due if 0 < delay < 1), default=1))
+
+    async def maintain_models(self) -> None:
+        async with self.sessions() as session:
+            disabled = set(await session.scalars(select(Model.id).where(Model.enabled.is_(False))))
+        for key in list(self.models):
+            lock = self.model_locks[key]
+            if self.active[key] or lock.locked():
+                continue
+            async with lock:
+                model = self.models.get(key)
+                adapter = self.adapters.get(key)
+                if model and (
+                    key in disabled
+                    or time.time() - self.last_used.get(key, time.time()) >= model.idle_seconds
+                    or (isinstance(adapter, LlamaChatAdapter) and not await adapter.health())
+                ):
+                    await self._unload_locked(key, disabled_only=key in disabled)
 
     async def maintenance(self) -> None:
         now = time.time()
+        log_cutoff = now - self.settings.log_retention_days * 86400
+        log_time = func.coalesce(Task.finished_at, Task.created_at)
         async with self.sessions() as session:
-            cancel_ids = list(
+            terminal = list(
                 await session.scalars(
-                    select(Task.id).where(Task.status == "running", Task.cancel_requested.is_(True))
+                    select(Task)
+                    .outerjoin(CallLog, CallLog.id == Task.id)
+                    .where(
+                        Task.status.in_(TERMINAL),
+                        CallLog.id.is_(None),
+                        log_time >= log_cutoff,
+                    )
+                    .limit(100)
                 )
             )
-            disabled = set(await session.scalars(select(Model.id).where(Model.enabled.is_(False))))
-        for task_id in cancel_ids:
-            if task_id in self.jobs and not self.jobs[task_id].cancelling():
-                self.jobs[task_id].cancel()
-        async with self.resource_lock:
-            for model_id, model in list(self.models.items()):
-                if self.active[model_id]:
-                    continue
-                adapter = self.adapters.get(model_id)
-                if (
-                    model_id in disabled
-                    or now - self.last_used.get(model_id, now) >= model.idle_seconds
-                    or (isinstance(adapter, LlamaChatAdapter) and not await adapter.health())
-                ):
-                    await self._unload_locked(model_id)
-        if now - self.last_maintenance < 30:
-            return
-        self.last_maintenance = now
-        async with self.sessions() as session:
-            terminal = list(await session.scalars(select(Task).where(Task.status.in_(TERMINAL))))
-            expired_files = list(await session.scalars(select(StoredFile).where(StoredFile.expires_at < now)))
         for task in terminal:
-            await record_task_log(self.state, task)
-        for file in expired_files:
+            await self.write_log(task)
+        # A busy prefix of expired inputs must not starve later eligible files.
+        cursor = ""
+        while True:
             async with self.sessions() as session:
-                if await file_is_busy(session, file.id):
-                    continue
-                await self.storage.delete(file.id)
-                await session.execute(delete(StoredFile).where(StoredFile.id == file.id))
-                await session.commit()
+                page = list(
+                    await session.scalars(
+                        select(StoredFile.id)
+                        .where(StoredFile.expires_at < now, StoredFile.id > cursor)
+                        .order_by(StoredFile.id)
+                        .limit(100)
+                    )
+                )
+            for file_id in page:
+                async with self.sessions() as session:
+                    if await file_is_busy(session, file_id):
+                        continue
+                    await self.storage.delete(file_id)
+                    await session.execute(delete(StoredFile).where(StoredFile.id == file_id))
+                    await session.commit()
+            if len(page) < 100 or self.stop.is_set():
+                break
+            cursor = page[-1]
         async with self.sessions() as session:
-            await session.execute(
-                delete(CallLog).where(CallLog.created_at < now - self.settings.log_retention_days * 86400)
+            # Never remove the only source of a retained log, even when backfill
+            # is catching up in batches or a log write failed.
+            removable = and_(
+                Task.status.in_(TERMINAL),
+                Task.expires_at < now,
+                (log_time < log_cutoff) | select(CallLog.id).where(CallLog.id == Task.id).exists(),
             )
-            await session.execute(delete(Task).where(Task.status.in_(TERMINAL), Task.expires_at < now))
-            await session.execute(
-                delete(Outbox).where(Outbox.delivered.is_(True), Outbox.created_at < now - 3600)
-            )
-            await session.execute(delete(WebSession).where(WebSession.expires_at < now))
+            for table, key, condition in (
+                (CallLog, CallLog.id, CallLog.created_at < log_cutoff),
+                (Task, Task.id, removable),
+                (Outbox, Outbox.id, and_(Outbox.delivered.is_(True), Outbox.created_at < now - 3600)),
+                (WebSession, WebSession.token_hash, WebSession.expires_at < now),
+            ):
+                await session.execute(
+                    delete(table)
+                    .where(key.in_(select(key).where(condition).limit(500)))
+                    .execution_options(synchronize_session=False)
+                )
             await session.commit()
+
+    async def periodic(self, operation: Callable[[], Awaitable[None]], interval: float) -> None:
+        while not self.stop.is_set():
+            try:
+                await operation()
+            except Exception:
+                logger.exception("maintenance_retry")
+            await asyncio.sleep(interval)
+
+    async def listen(self, cursor: str) -> None:
+        while not self.stop.is_set():
+            try:
+                batches = await self.redis.xread({COMMAND_STREAM: cursor}, count=100, block=1000)
+                if self.stop.is_set():
+                    break
+                hints = {}
+                for _, messages in batches:
+                    for cursor, fields in messages:
+                        if fields["kind"] == "cancel":
+                            self.cancel(fields["target_id"])
+                        elif "outbox_id" in fields:
+                            hints[fields["outbox_id"]] = float(fields.get("committed", time.time()))
+                if hints:
+                    await self.dispatch_outbox(hints)
+            except Exception:
+                logger.exception("runtime_loop_retry")
+                await asyncio.sleep(0.5)
 
     async def heartbeat(self) -> None:
         while not self.stop.is_set():
@@ -522,57 +859,36 @@ class Worker:
             await asyncio.sleep(1)
 
     async def serve(self) -> None:
-        await self.start()
-        heart = asyncio.create_task(self.heartbeat())
-        gpu_monitor = asyncio.create_task(self.cuda.monitor()) if self.cuda else None
-        downloads = asyncio.create_task(
-            DownloadManager(self.sessions, self.settings, self.id, self.stop).serve()
-        )
         latest = await self.redis.xrevrange(COMMAND_STREAM, count=1)
-        cursor = latest[0][0] if latest else "0-0"  # Queued tasks were restored to Outbox by start().
+        await self.start()
+        listener = asyncio.create_task(self.listen(latest[0][0] if latest else "0-0"))
+        services = [
+            asyncio.create_task(self.heartbeat()),
+            asyncio.create_task(self.periodic(self.recover, 1)),
+            asyncio.create_task(self.periodic(self.check_cancellations, 1)),
+            asyncio.create_task(self.monitor_models()),
+            asyncio.create_task(self.periodic(self.maintenance, 30)),
+            asyncio.create_task(DownloadManager(self.sessions, self.settings, self.id, self.stop).serve()),
+        ]
+        if self.cuda:
+            services.append(asyncio.create_task(self.cuda.monitor()))
         try:
-            while not self.stop.is_set():
-                try:
-                    await self.dispatch_outbox()
-                    batches = await self.redis.xread({COMMAND_STREAM: cursor}, count=100, block=200)
-                    for _, messages in batches:
-                        for message_id, fields in messages:
-                            cursor = message_id
-                            kind, target = fields["kind"], fields["target_id"]
-                            if kind == "task":
-                                if target not in self.jobs:
-                                    self.jobs[target] = asyncio.create_task(self.execute(target))
-                            else:
-                                # Historical load/unload commands are not replayed after startup.
-                                message_time = int(message_id.split("-")[0]) / 1000
-                                if message_time >= self.started_at:
-                                    job = asyncio.create_task(self.control(kind, target))
-                                    self.controls.add(job)
-                                    job.add_done_callback(self.controls.discard)
-                    self.jobs = {key: job for key, job in self.jobs.items() if not job.done()}
-                    await self.maintenance()
-                except Exception:
-                    logger.exception("runtime_loop_retry")
-                    await asyncio.sleep(0.5)
+            await self.stop.wait()
         finally:
             self.stop.set()
-            heart.cancel()
-            if gpu_monitor:
-                gpu_monitor.cancel()
-            downloads.cancel()
-            for job in [*self.jobs.values(), *self.controls]:
-                if not job.cancelling():
-                    job.cancel()
-            await asyncio.gather(
-                heart,
-                downloads,
-                *([gpu_monitor] if gpu_monitor else []),
-                *self.jobs.values(),
-                *self.controls,
-                return_exceptions=True,
-            )
-            async with self.resource_lock:
-                for model_id in list(self.adapters):
+            for service in services:
+                service.cancel()
+            # Drain the pending blocking read before returning its connection to the pool.
+            await wake(self.redis, kind="stop")
+            await asyncio.gather(listener, *services, return_exceptions=True)
+            for task_id in list(self.jobs):
+                self.cancel(task_id)
+            for control in self.controls:
+                control.cancel()
+            await asyncio.gather(*self.jobs.values(), *self.controls, return_exceptions=True)
+            await asyncio.gather(*self.finalizers, return_exceptions=True)
+            for model_id in list(self.adapters):
+                async with self.model_locks[model_id]:
                     await self._unload_locked(model_id)
             with contextlib.suppress(Exception):
                 await self.redis.eval(
@@ -582,16 +898,11 @@ class Worker:
                     self.id,
                 )
 
-    @property
-    def started_at(self) -> float:
-        return getattr(self, "_started_at", 0)
-
 
 async def main() -> None:
     settings = get_settings()
     redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=3)
     worker = Worker(Session, redis, settings, LocalFileStorage(settings.data_dir))
-    worker._started_at = time.time()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, worker.stop.set)

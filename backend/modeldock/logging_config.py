@@ -11,7 +11,25 @@ class JSONFormatter(logging.Formatter):
             "logger": record.name,
             "event": record.getMessage(),
         }
-        for name in ("request_id", "task_id", "model_id", "status", "duration_ms", "method", "path"):
+        for name in (
+            "request_id",
+            "task_id",
+            "model_id",
+            "status",
+            "duration_ms",
+            "count",
+            "submit_ms",
+            "dispatch_ms",
+            "queue_ms",
+            "load_ms",
+            "inference_ms",
+            "first_token_ms",
+            "persist_ms",
+            "notify_ms",
+            "total_ms",
+            "method",
+            "path",
+        ):
             if hasattr(record, name):
                 entry[name] = getattr(record, name)
         if record.exc_info:

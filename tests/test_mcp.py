@@ -7,7 +7,10 @@ import pytest
 from modeldock import mcp_server
 
 
-async def test_pronunciation_mcp_discovers_submits_and_polls(monkeypatch):
+@pytest.mark.parametrize(
+    "reference", [{"reference_text": "妈"}, {"language": "en", "reference_text": "Hello!"}]
+)
+async def test_pronunciation_mcp_discovers_submits_and_polls(monkeypatch, reference):
     memory = pytest.importorskip("mcp.shared.memory")
     file_id, task_id = str(uuid4()), str(uuid4())
     requests = []
@@ -29,7 +32,7 @@ async def test_pronunciation_mcp_discovers_submits_and_polls(monkeypatch):
             assert json.loads(request.content) == {
                 "model": "mandarin",
                 "capability": "pronunciation",
-                "parameters": {"file_id": file_id, "reference_text": "妈"},
+                "parameters": {"file_id": file_id, **reference},
             }
         completed = request.method == "GET"
         return httpx.Response(
@@ -43,7 +46,7 @@ async def test_pronunciation_mcp_discovers_submits_and_polls(monkeypatch):
                 "result": {
                     "engine": "pronunciada",
                     "mock": False,
-                    "reference_text": "妈",
+                    **reference,
                     "score": None,
                     "retry_recommended": True,
                     "audio_issues": ["too_short"],
@@ -73,8 +76,12 @@ async def test_pronunciation_mcp_discovers_submits_and_polls(monkeypatch):
     async with memory.create_connected_server_and_client_session(server) as session:
         discovery = await session.call_tool("list_pronunciation_models", {})
         assert [item["id"] for item in discovery.structuredContent["data"]] == ["mandarin"]
+        invalid = await session.call_tool(
+            "assess_pronunciation", {"model": "mandarin", "reference_text": "hello", "file_id": file_id}
+        )
+        assert invalid.isError
         submitted = await session.call_tool(
-            "assess_pronunciation", {"model": "mandarin", "reference_text": "妈", "file_id": file_id}
+            "assess_pronunciation", {"model": "mandarin", **reference, "file_id": file_id}
         )
         assert not submitted.isError, submitted.content
         assert submitted.structuredContent["id"] == task_id

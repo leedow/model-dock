@@ -2,7 +2,18 @@ import time
 import uuid
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from modeldock.db import Base
@@ -91,6 +102,10 @@ class APIKey(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
+    __table_args__ = (Index("ix_tasks_scheduler", "status", "model_id", "scheduling_class", "created_at"),)
+    scheduling_class: Mapped[str] = mapped_column(
+        String(16), default="background", server_default="background"
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     key_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

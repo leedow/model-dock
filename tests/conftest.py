@@ -36,7 +36,6 @@ async def system(tmp_path):
     await initialize(sessions, settings)
     app = create_app(settings, sessions, redis)
     worker = Worker(sessions, redis, settings, app.state.storage)
-    worker._started_at = 0
     job = asyncio.create_task(worker.serve())
     for _ in range(100):
         if await redis.get("modeldock:runtime:snapshot"):

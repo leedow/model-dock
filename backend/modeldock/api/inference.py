@@ -2,6 +2,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import logging
 import time
 from typing import Any
 
@@ -13,6 +14,7 @@ from sqlalchemy import func, select
 from modeldock.adapters import operations
 from modeldock.entities import Model, StoredFile, Task
 from modeldock.errors import DockError
+from modeldock.infrastructure.runtime import block_ms, log_delivery, wake
 from modeldock.schemas import (
     ASRParams,
     ChatCompletion,
@@ -25,9 +27,8 @@ from modeldock.schemas import (
     ModelList,
     PronunciationOutput,
     PronunciationParams,
-    ReferenceText,
+    PronunciationReference,
     SpeechInput,
-    StrictInput,
     SubtitleParams,
     TaskInput,
     TaskList,
@@ -41,10 +42,10 @@ from modeldock.services.files import (
     owned_file,
     public_file,
     save_file,
-    validate_audio,
 )
 from modeldock.services.tasks import TERMINAL, cancel_task, create_task, get_owned_task, public_task
 
+logger = logging.getLogger("modeldock.inference")
 router = APIRouter(prefix="/v1", tags=["Inference"])
 
 
@@ -83,7 +84,9 @@ async def submitted(
     payload: dict[str, Any],
     *,
     recording: UploadFile | None = None,
-) -> Task:
+    realtime: bool = False,
+) -> tuple[Task, float]:
+    start = time.monotonic()
     state = request.app.state
     audio = None
     if recording is not None:
@@ -91,7 +94,7 @@ async def submitted(
             recording.filename or "audio.wav",
             await recording.read(state.settings.upload_max_mb * 1024 * 1024 + 1),
         )
-    task = await create_task(
+    task, timeout, item = await create_task(
         state,
         principal,
         model,
@@ -99,9 +102,27 @@ async def submitted(
         payload,
         request.state.request_id,
         recording=audio,
+        realtime=realtime,
     )
     request.state.task_id = task.id
-    return task
+    committed = time.time()
+    logger.info(
+        "task_submitted",
+        extra={
+            "task_id": task.id,
+            "request_id": task.request_id,
+            "submit_ms": round((time.monotonic() - start) * 1000, 3),
+        },
+    )
+    try:
+        await wake(
+            state.redis, kind=item.kind, target_id=task.id, outbox_id=item.id, committed=str(committed)
+        )
+    except asyncio.CancelledError:
+        if realtime:
+            await asyncio.shield(cancel_task(state, task.id))
+        raise
+    return task, max(0.0, task.created_at + timeout + 10 - time.time())
 
 
 async def synchronous(
@@ -116,14 +137,30 @@ async def synchronous(
     state = request.app.state
     if not (await state.runtime.snapshot()).get("online"):
         raise DockError("Runtime Worker is offline", "worker_unavailable", 503, error_type="server_error")
-    task = await submitted(request, principal, model, capability, payload, recording=recording)
+    task, timeout = await submitted(
+        request, principal, model, capability, payload, recording=recording, realtime=True
+    )
+
+    async def disconnected() -> None:
+        # FastAPI has consumed the body. Uvicorn does not cancel a non-streaming
+        # handler when its peer goes away, so wait for the ASGI event directly.
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    result = asyncio.create_task(state.runtime.wait(task.id, timeout))
+    peer = asyncio.create_task(disconnected())
     try:
-        async with state.sessions() as session:
-            model_row = await session.get(Model, task.model_id)
-        return await state.runtime.wait(task.id, model_row.timeout_seconds + 10)
+        completed, _ = await asyncio.wait((result, peer), return_when=asyncio.FIRST_COMPLETED)
+        if result in completed:
+            return result.result()
+        raise DockError("Client disconnected", "cancelled", 409)
     except (DockError, asyncio.CancelledError):
-        await cancel_task(state, task.id)
+        await asyncio.shield(cancel_task(state, task.id))
         raise
+    finally:
+        result.cancel()
+        peer.cancel()
+        await asyncio.gather(result, peer, return_exceptions=True)
 
 
 def chat_chunk(task: Task, delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
@@ -164,14 +201,12 @@ async def chat(body: ChatInput, request: Request, principal: Principal = Depends
         }
     if not (await request.app.state.runtime.snapshot()).get("online"):
         raise DockError("Runtime Worker is offline", "worker_unavailable", 503, error_type="server_error")
-    task = await submitted(request, principal, body.model, "chat", payload)
-    async with request.app.state.sessions() as session:
-        model_row = await session.get(Model, task.model_id)
-        stream_timeout = model_row.timeout_seconds + 10
+    task, stream_timeout = await submitted(request, principal, body.model, "chat", payload, realtime=True)
 
     async def events():
         cursor = "0-0"
         finished = False
+        first = True
         deadline = time.monotonic() + stream_timeout
         try:
             yield "data: " + json.dumps(chat_chunk(task, {"role": "assistant", "content": ""})) + "\n\n"
@@ -179,13 +214,30 @@ async def chat(body: ChatInput, request: Request, principal: Principal = Depends
                 if await request.is_disconnected():
                     return
                 batches = await request.app.state.redis.xread(
-                    {f"modeldock:events:{task.id}": cursor}, count=100, block=250
+                    {f"modeldock:events:{task.id}": cursor},
+                    count=100,
+                    block=block_ms(deadline - time.monotonic()),
                 )
+                received = time.time()
+                committed = None
+                terminal = False
                 for _, entries in batches:
                     for event_id, entry in entries:
                         cursor = event_id
                         event = json.loads(entry["data"])
                         if "delta" in event:
+                            if first:
+                                first = False
+                                logger.info(
+                                    "first_token",
+                                    extra={
+                                        "task_id": task.id,
+                                        "request_id": task.request_id,
+                                        "first_token_ms": round(
+                                            (time.monotonic() - request.state.started_at) * 1000, 3
+                                        ),
+                                    },
+                                )
                             yield (
                                 "data: "
                                 + json.dumps(
@@ -193,12 +245,22 @@ async def chat(body: ChatInput, request: Request, principal: Principal = Depends
                                 )
                                 + "\n\n"
                             )
+                        else:
+                            terminal = True
+                            committed = event.get("committed")
+                if batches and not terminal:
+                    continue
                 async with request.app.state.sessions() as session:
                     current = await session.get(Task, task.id)
                 if current and current.status in TERMINAL:
+                    log_delivery(current, received, committed)
                     # A terminal DB write can race the final Redis append; drain remaining deltas once.
-                    remaining = await request.app.state.redis.xrange(
-                        f"modeldock:events:{task.id}", min=f"({cursor}", max="+"
+                    remaining = (
+                        []
+                        if terminal
+                        else await request.app.state.redis.xrange(
+                            f"modeldock:events:{task.id}", min=f"({cursor}", max="+"
+                        )
                     )
                     for event_id, entry in remaining:
                         cursor = event_id
@@ -255,6 +317,14 @@ async def chat(body: ChatInput, request: Request, principal: Principal = Depends
         except Exception:
             yield 'data: {"error":{"message":"Stream transport unavailable","code":"stream_unavailable","type":"server_error","param":null}}\n\n'
         finally:
+            logger.info(
+                "stream_closed",
+                extra={
+                    "task_id": task.id,
+                    "request_id": task.request_id,
+                    "total_ms": round((time.monotonic() - request.state.started_at) * 1000, 3),
+                },
+            )
             if not finished:
                 with contextlib.suppress(Exception):
                     await asyncio.shield(cancel_task(request.app.state, task.id))
@@ -332,29 +402,23 @@ async def transcription(
         raise DockError(
             "Supported response formats: json, text", "unsupported_format", param="response_format"
         )
-    content = await file.read(request.app.state.settings.upload_max_mb * 1024 * 1024 + 1)
-    validate_audio(content)
-    stored = await save_file(
-        request.app.state, principal.user_id, file.filename or "audio.wav", "audio/wav", content
-    )
-    result = await synchronous(request, principal, model, "asr", {"file_id": stored.id, "language": language})
+    result = await synchronous(request, principal, model, "asr", {"language": language}, recording=file)
     return Response(result["text"], media_type="text/plain") if response_format == "text" else result
 
 
-class PronunciationForm(StrictInput):
+class PronunciationForm(PronunciationReference):
     model: str
-    reference_text: ReferenceText
     file: UploadFile
 
 
 @router.post(
     "/audio/pronunciation",
-    summary="同步评测普通话发音 / Assess Mandarin pronunciation synchronously",
+    summary="同步评测普通话或英语发音 / Assess Mandarin or English pronunciation synchronously",
     description=(
-        "提交模型名、1–32 个汉字和最长 15 秒的单声道或双声道 PCM WAV（8–96 kHz）。"
-        "直接读取评分和声调明细。retry_recommended 为 true 时请重录。\n\n"
-        "Send the model name, 1–32 Han characters and a mono or stereo PCM WAV "
-        "(8–96 kHz, up to 15 seconds). Read scores and tone details directly from the response. "
+        "提交模型名、目标文本（默认 zh 为 1–32 个汉字，en 为 1–200 个英文字符）和最长 15 秒的单声道或双声道 PCM WAV（8–96 kHz）。"
+        "直接读取评分、中文声调或英文音素和重音。retry_recommended 为 true 时请重录。\n\n"
+        "Send the model name, text (zh by default: 1–32 Han characters, en: 1–200 characters) and a mono or stereo PCM WAV "
+        "(8–96 kHz, up to 15 seconds). Read scores, Mandarin tones or English phones and stress. "
         "Ask for a new recording when retry_recommended is true."
     ),
     response_model=PronunciationOutput,
@@ -369,7 +433,7 @@ async def pronunciation(
         principal,
         body.model,
         "pronunciation",
-        {"reference_text": body.reference_text},
+        {"reference_text": body.reference_text, "language": body.language},
         recording=body.file,
     )
 
@@ -399,7 +463,7 @@ async def task_create(body: TaskInput, request: Request, principal: Principal = 
         raise DockError(
             str(exc.errors(include_input=False, include_url=False)), "validation_error", 422
         ) from None
-    task = await submitted(request, principal, body.model, body.capability, parameters)
+    task, _ = await submitted(request, principal, body.model, body.capability, parameters)
     return public_task(task)
 
 
@@ -463,7 +527,7 @@ async def task_retry(task_id: str, request: Request, principal: Principal = Depe
     original = await get_owned_task(request.app.state, principal, task_id)
     if original.status not in {"failed", "cancelled"}:
         raise DockError("Only failed or cancelled tasks can be retried", "invalid_task_state", 409)
-    task = await submitted(request, principal, original.model_name, original.capability, original.payload)
+    task, _ = await submitted(request, principal, original.model_name, original.capability, original.payload)
     return public_task(task)
 
 

@@ -6,6 +6,7 @@ import {
   Form,
   Input,
   InputNumber,
+  Radio,
   Select,
   Space,
   Upload,
@@ -37,6 +38,7 @@ export function SpeechPlayground({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const pronunciation = model.capability === "pronunciation";
+  const english = pronunciation && language === "en";
   const needsAudio = pronunciation || model.capability === "asr";
   const active = task && ["queued", "running"].includes(task.status);
   const local = model.adapter.startsWith("local.");
@@ -164,20 +166,52 @@ export function SpeechPlayground({
                 <Button>{t("uploadHint")}</Button>
               </Upload>
               {pronunciation ? (
-                <Form.Item
-                  name="reference_text"
-                  label={t("pronunciationReference")}
-                  rules={[
-                    { required: true, message: t("required") },
-                    {
-                      pattern:
-                        /^[\p{Unified_Ideograph}\uF900-\uFAFF\u{2F800}-\u{2FA1D}〇]{1,32}$/u,
-                      message: t("pronunciationReferenceInvalid"),
-                    },
-                  ]}
-                >
-                  <Input placeholder="妈" />
-                </Form.Item>
+                <>
+                  <Form.Item
+                    name="language"
+                    label={t("pronunciationLanguage")}
+                    initialValue="zh"
+                  >
+                    <Radio.Group
+                      onChange={() => {
+                        form.resetFields(["reference_text"]);
+                        setTask(null);
+                        setError("");
+                      }}
+                    >
+                      <Radio.Button value="zh">
+                        {t("pronunciationMandarin")}
+                      </Radio.Button>
+                      <Radio.Button value="en">
+                        {t("pronunciationEnglish")}
+                      </Radio.Button>
+                    </Radio.Group>
+                  </Form.Item>
+                  <Form.Item
+                    name="reference_text"
+                    label={t(
+                      english
+                        ? "pronunciationEnglishReference"
+                        : "pronunciationReference",
+                    )}
+                    rules={[
+                      { required: true, message: t("required") },
+                      english
+                        ? {
+                            pattern:
+                              /^(?=.*[A-Za-z])[A-Za-z0-9 .,!?'"’‘“”:;()–—-]{1,200}$/u,
+                            message: t("pronunciationEnglishInvalid"),
+                          }
+                        : {
+                            pattern:
+                              /^[\p{Unified_Ideograph}\uF900-\uFAFF\u{2F800}-\u{2FA1D}〇]{1,32}$/u,
+                            message: t("pronunciationReferenceInvalid"),
+                          },
+                    ]}
+                  >
+                    <Input placeholder={english ? "Hello, world!" : "妈"} />
+                  </Form.Item>
+                </>
               ) : (
                 <Form.Item name="language" label={t("language")}>
                   <Select
@@ -250,7 +284,9 @@ export function SpeechPlayground({
           type="info"
           message={t(
             pronunciation
-              ? "pronunciationNotice"
+              ? english
+                ? "pronunciationEnglishNotice"
+                : "pronunciationNotice"
               : local
                 ? "localSpeechNotice"
                 : cosy
@@ -306,44 +342,82 @@ function PronunciationAssessment({ result }: { result: PronunciationResult }) {
   const format = new Intl.NumberFormat(i18n.resolvedLanguage, {
     style: "percent",
   });
-  const score = (value: number | null) =>
-    value === null ? "—" : format.format(value);
+  const score = (value: number | null | undefined) =>
+    value == null ? "—" : format.format(value);
   const tone = (value: number | null) =>
     value === null ? "—" : t(`pronunciationTone${value}`);
   if (result.retry_recommended) {
     return <Alert type="warning" showIcon message={t("pronunciationRetry")} />;
   }
   return (
-    <div aria-live="polite">
+    <div aria-live="polite" style={{ overflowWrap: "anywhere" }}>
       <p>
         <strong>{result.reference_text}</strong> ·{" "}
         {t("pronunciationOverall", { score: score(result.score) })}
       </p>
-      <ul>
-        {result.words
-          .flatMap((word) =>
-            word.syllables.map((syllable) => ({ word, syllable })),
-          )
-          .map(({ word, syllable }, index) => (
-            <li key={index}>
-              <strong>{syllable.text || word.text}</strong>
-              {" · "}
-              {word.omitted
-                ? t("pronunciationOmitted")
-                : t("pronunciationToneResult", {
-                    expected: tone(syllable.expected_tone),
-                    heard: tone(syllable.heard_tone),
-                    score: score(syllable.tone_score),
-                  })}
-              {!word.omitted &&
-                syllable.expected_tone !== null &&
-                syllable.heard_tone !== null &&
-                syllable.expected_tone !== syllable.heard_tone && (
-                  <div>{t("pronunciationToneMismatch")}</div>
-                )}
-            </li>
+      {result.language === "en" ? (
+        <>
+          <p>
+            {t("pronunciationFluency")} {score(result.fluency)} ·{" "}
+            {t("pronunciationCompleteness")} {score(result.completeness)}
+          </p>
+          {result.words.map((word, index) => (
+            <div key={index} style={{ marginBottom: 12 }}>
+              <strong lang="en">{word.text}</strong> ·{" "}
+              {word.omitted ? t("pronunciationOmitted") : score(word.score)}
+              {!word.omitted && word.stress_score != null && (
+                <>
+                  {" "}
+                  · {t("pronunciationStress")} {score(word.stress_score)}
+                </>
+              )}
+              {!word.omitted && !!word.phones?.length && (
+                <div className="muted">
+                  {t("pronunciationPhones")}{" "}
+                  <Space wrap>
+                    {word.phones.map((phone, i) => (
+                      <span key={i}>
+                        /{phone.ipa}/ {score(phone.score)}
+                        {phone.heard === ""
+                          ? " " + t("pronunciationOmitted")
+                          : phone.heard != null &&
+                            " " +
+                              t("pronunciationHeard", { sound: phone.heard })}
+                      </span>
+                    ))}
+                  </Space>
+                </div>
+              )}
+            </div>
           ))}
-      </ul>
+        </>
+      ) : (
+        <ul>
+          {result.words
+            .flatMap((word) =>
+              word.syllables.map((syllable) => ({ word, syllable })),
+            )
+            .map(({ word, syllable }, index) => (
+              <li key={index}>
+                <strong>{syllable.text || word.text}</strong>
+                {" · "}
+                {word.omitted
+                  ? t("pronunciationOmitted")
+                  : t("pronunciationToneResult", {
+                      expected: tone(syllable.expected_tone),
+                      heard: tone(syllable.heard_tone),
+                      score: score(syllable.tone_score),
+                    })}
+                {!word.omitted &&
+                  syllable.expected_tone !== null &&
+                  syllable.heard_tone !== null &&
+                  syllable.expected_tone !== syllable.heard_tone && (
+                    <div>{t("pronunciationToneMismatch")}</div>
+                  )}
+              </li>
+            ))}
+        </ul>
+      )}
     </div>
   );
 }

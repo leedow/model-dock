@@ -7,7 +7,9 @@ import json
 import os
 import re
 import tempfile
+import time
 import uuid
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -228,7 +230,16 @@ class RemoteAdapter(BaseAdapter):
                     method, self.config.base_url + path, headers=self.headers(), **kwargs
                 )
                 if poll and response.status_code in {429, 502, 503, 504} and attempt < 2:
-                    await asyncio.sleep(self.config.poll_interval)
+                    retry_after = response.headers.get("Retry-After", "")
+                    delay = self.config.poll_interval
+                    if retry_after.isdecimal():
+                        delay = max(delay, float(retry_after))
+                    elif retry_after:
+                        try:
+                            delay = max(delay, parsedate_to_datetime(retry_after).timestamp() - time.time())
+                        except (ValueError, TypeError, OverflowError):
+                            pass
+                    await asyncio.sleep(delay)
                     continue
                 response.raise_for_status()
                 return response
@@ -725,7 +736,6 @@ class RunningHubStandardAdapter(RemoteAdapter):
         task_id = str(data["taskId"])
         await self.remote_id(task_id)
         while True:
-            await asyncio.sleep(self.config.poll_interval)
             data = (await self.request("POST", "/query", json={"taskId": task_id}, poll=True)).json()
             if data.get("status") == "SUCCESS":
                 results = data.get("results", [])
@@ -735,6 +745,7 @@ class RunningHubStandardAdapter(RemoteAdapter):
                 return InferenceResult({"mock": False}, artifacts)
             if data.get("status") in {"FAILED", "CANCEL", "CANCELLED"} or data.get("errorCode"):
                 raise DockError("Provider task failed", "upstream_error", 502)
+            await asyncio.sleep(self.config.poll_interval)
 
 
 class RunningHubImageAdapter(RunningHubStandardAdapter):
@@ -821,7 +832,6 @@ class RunningHubWorkflowAdapter(WorkflowAdapter):
         task_id = str(data["data"]["taskId"])
         await self.remote_id(task_id)
         while True:
-            await asyncio.sleep(self.config.poll_interval)
             data = (
                 await self.request(
                     "POST",
@@ -841,6 +851,7 @@ class RunningHubWorkflowAdapter(WorkflowAdapter):
                 )
             if data.get("code") not in {804, 813}:
                 raise DockError("Provider task failed", "upstream_error", 502)
+            await asyncio.sleep(self.config.poll_interval)
 
     async def cancel(self, task_id: str) -> None:
         ctx = self.calls.get(task_id)
@@ -879,9 +890,9 @@ class ComfyAdapter(WorkflowAdapter):
         prompt_id = str(data["prompt_id"])
         await self.remote_id(prompt_id)
         while True:
-            await asyncio.sleep(self.config.poll_interval)
             data = (await self.request("GET", "/history/" + prompt_id, poll=True)).json().get(prompt_id)
             if not data:
+                await asyncio.sleep(self.config.poll_interval)
                 continue
             if data.get("status", {}).get("status_str") == "error":
                 raise DockError("Workflow execution failed", "upstream_error", 502)
@@ -910,6 +921,7 @@ class ComfyAdapter(WorkflowAdapter):
                 return InferenceResult({"mock": False}, files)
             if data.get("status", {}).get("completed"):
                 raise DockError("Workflow returned no configured outputs", "invalid_output", 502)
+            await asyncio.sleep(self.config.poll_interval)
 
     async def cancel(self, task_id: str) -> None:
         ctx = self.calls.get(task_id)
@@ -1025,7 +1037,6 @@ class VolcTTSAdapter(RemoteAdapter):
         task_id = str(data["data"]["task_id"])
         await self.remote_id(task_id)
         while True:
-            await asyncio.sleep(self.config.poll_interval)
             data = (
                 await self.request("POST", "/api/v3/tts/query", json={"task_id": task_id}, poll=True)
             ).json()
@@ -1034,6 +1045,7 @@ class VolcTTSAdapter(RemoteAdapter):
             if data.get("data", {}).get("task_status") == 2:
                 artifact = await self.download(data["data"]["audio_url"], "audio", "speech." + fmt)
                 return InferenceResult({"mock": False}, [artifact])
+            await asyncio.sleep(self.config.poll_interval)
 
 
 class WhisperXSubtitleAdapter(RemoteAdapter):

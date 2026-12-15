@@ -30,8 +30,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "Uses a local Faster-Whisper engine for multilingual transcription; requires speech dependencies and model weights.",
     ),
     "local.pronunciada.pronunciation": (
-        "用本地 Pronunciada 评估普通话汉字朗读，提供发音分数和逐音节声调，需预先准备依赖及权重。",
-        "Assesses Mandarin readings with local Pronunciada, with pronunciation scores and per-syllable tones. Requires preinstalled dependencies and weights.",
+        "用本地 Pronunciada 评估普通话或英语朗读，提供发音分数、中文声调或英文音素和重音，需预先准备依赖及权重。",
+        "Local Pronunciada scores Mandarin and English readings, including Mandarin tones or English phones and word stress. Requires preinstalled dependencies and weights.",
     ),
     "local.kokoro.tts": (
         "对接本地 Kokoro 引擎进行语音合成，可配置音色与语速，需要模型权重及语音依赖。",

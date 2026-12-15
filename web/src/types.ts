@@ -9,6 +9,9 @@ export type Capability =
 
 export type PronunciationResult = {
   engine: "pronunciada";
+  language?: "zh" | "en";
+  fluency?: number;
+  completeness?: number;
   reference_text: string;
   score: number | null;
   retry_recommended: boolean;
@@ -18,6 +21,8 @@ export type PronunciationResult = {
     score: number;
     sounds_score: number | null;
     omitted: boolean;
+    stress_score?: number;
+    phones?: { ipa: string; score: number; heard: string | null }[];
     syllables: {
       text: string;
       expected_tone: number | null;

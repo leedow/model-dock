@@ -76,10 +76,12 @@ test("endpoint contracts cover all task capabilities, lifecycle actions and bili
     name: /^POST \/v1\/audio\/pronunciation\s/,
   });
   await pronunciation.click();
-  await expect(active).toContainText("同步评测普通话发音");
+  await expect(active).toContainText("同步评测普通话或英语发音");
   await expect(active).toContainText("multipart/form-data");
   await expect(active).toContainText("reference_text");
   await expect(active).toContainText("words[].syllables[].heard_tone");
+  await expect(active).toContainText("words[].phones[].ipa");
+  await expect(active).toContainText("language=en");
   await reference
     .getByRole("tab", { name: new RegExp("^POST /v1/chat/completions\\s") })
     .click();
@@ -108,7 +110,7 @@ test("endpoint contracts cover all task capabilities, lifecycle actions and bili
   );
   await pronunciation.click();
   await expect(active).toContainText(
-    "Assess Mandarin pronunciation synchronously",
+    "Assess Mandarin or English pronunciation synchronously",
   );
   expect(errors).toEqual([]);
 });

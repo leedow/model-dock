@@ -56,7 +56,7 @@ export const zh = {
   docGuideAsrFlow:
     "同步：POST /v1/audio/transcriptions（带 WAV）；后台：上传 WAV → POST /v1/tasks (capability=asr) → 轮询 → result.text。",
   docGuidePronunciationFlow:
-    "同步调用 POST /v1/audio/pronunciation，随 WAV 提交目标汉字，直接读取评分。后台评测先上传 WAV，再提交 POST /v1/tasks（capability=pronunciation）并轮询。",
+    "同步调用 POST /v1/audio/pronunciation，随 WAV 提交目标文本（英文加 language=en），直接读取评分。后台评测先上传 WAV，再提交 POST /v1/tasks（capability=pronunciation）并轮询。",
   docGuideVideoFlow:
     "上传所需图片/音频/视频 → POST /v1/tasks (capability=video) → 轮询 → 下载视频；operation 与输入须匹配。",
   docGuideSubtitleFlow:
@@ -96,13 +96,13 @@ export const zh = {
     "将一个 PCM WAV 文件识别成文字，适合短音频或录音分段识别。直接在 multipart 中提交文件，无需先调用上传接口。",
   docEndpointTranscriptionNext:
     "JSON 响应读取 text，text 格式响应读取正文。需要后台识别时先 POST /v1/files，再提交 capability=asr 的任务。",
-  docEndpointPronunciationTitle: "同步评测普通话发音",
+  docEndpointPronunciationTitle: "同步评测普通话或英语发音",
   docEndpointPronunciationPurpose:
-    "一次提交模型名、目标汉字和录音，直接获取整体评分、逐词评分和逐音节声调，无需单独上传或轮询。",
+    "一次提交模型名、目标文本和录音，直接获取整体评分、逐词评分以及中文声调或英文音素和重音，无需单独上传或轮询。",
   docEndpointPronunciationNext:
-    "先检查 retry_recommended。为 true 时查看 audio_issues 并提示重录，否则读取 score（0–1）和 words[].syllables。",
+    "先检查 retry_recommended。为 true 时查看 audio_issues 并提示重录，否则读取 score（0–1），中文查看 words[].syllables，英文查看 words[].phones 和 stress_score。",
   docPronunciation:
-    "使用 multipart/form-data，必填 model、reference_text（1–32 个汉字）和 file（最长 15 秒、8–96 kHz 的单声道或双声道 PCM WAV）。",
+    "使用 multipart/form-data，必填 model、reference_text（默认 zh 为 1–32 个汉字，language=en 为 1–200 个字符，至少一个英文字母）和 file（最长 15 秒、8–96 kHz 的单声道或双声道 PCM WAV）。",
   docEndpointTaskCreateTitle: "提交后台推理任务",
   docEndpointTaskCreatePurpose:
     "创建可持久化的图片、语音、视频或字幕任务，适合耗时调用或提交后离开页面的场景。需文件输入时先上传；202 表示接收，尚未得到推理结果。",
@@ -185,7 +185,7 @@ export const zh = {
   docCapability_asr:
     "file_id 必填且须为当前用户有效的 PCM WAV。language 可选（最多 20 字符），Mock 不按语言改变结果。response_format 为 json/text（默认 json），异步查询始终返回 JSON 任务对象，文字位于 result.text。",
   docCapability_pronunciation:
-    "reference_text 为 1–32 个汉字，file_id 指向当前用户上传的 PCM WAV，录音最长 15 秒。",
+    "reference_text 默认接受 1–32 个汉字，language=en 时接受 1–200 个字符，至少一个英文字母，file_id 指向当前用户上传的 PCM WAV，录音最长 15 秒。",
   docCapability_video:
     "operation：image_to_video 需 image_file_id；start_end 另需 end_image_file_id；lip_sync 需 image_file_id + audio_file_id；upscale 需 video_file_id。scale 仅 upscale 可修改；audio_start/audio_end 仅 lip_sync 可设置，单位秒且结束须晚于开始。其他操作不接受多余文件。时长、分辨率与操作须在 Adapter 支持范围内。",
   docCapability_subtitle:
@@ -196,7 +196,7 @@ export const zh = {
     "{mock: boolean, files: File[]}；Mock 可能另有 notice。按 files[].media_type 识别实际音频格式。",
   docResult_asr: "{text: string, mock: boolean}；Mock 明确返回模拟转写。",
   docResult_pronunciation:
-    "result 包含整体发音分数、词和声调明细。retry_recommended 为 true 时提示重新录音。",
+    "result 包含整体发音分数、逐词评分、中文声调或英文音素和重音。retry_recommended 为 true 时提示重新录音。",
   docResult_video: "{mock: false, files: File[]}；下载 files[].url 获取视频。",
   docResult_subtitle:
     "{mock: false, files: File[]}；字幕文件为 ASS，文件信息见下方 File 结构。",
@@ -428,6 +428,19 @@ export const zh = {
   pronunciationPrecision: "Pronunciada 权重版本",
   pronunciationPrecisionHint:
     "请先在「主模型下载」下载所选版本。切换已有模型前，请等待任务结束并卸载模型。",
+  pronunciationLanguage: "评测语言",
+  pronunciationMandarin: "普通话",
+  pronunciationEnglish: "英语",
+  pronunciationEnglishReference: "目标英文",
+  pronunciationEnglishInvalid:
+    "请输入 1–200 个字符，至少包含一个英文字母，可用数字、空格和常用英文标点。",
+  pronunciationEnglishNotice:
+    "Pronunciada 使用 CPU 在本地评估英语朗读，提供单词、音素和重音评分。",
+  pronunciationFluency: "流利度",
+  pronunciationCompleteness: "完整度",
+  pronunciationStress: "重音",
+  pronunciationPhones: "音素",
+  pronunciationHeard: "听到 /{{sound}}/",
   pronunciationReference: "目标汉字",
   pronunciationReferenceInvalid: "请输入 1–32 个汉字。",
   pronunciationAssess: "评估发音",
@@ -435,7 +448,7 @@ export const zh = {
   pronunciationStartRecording: "开始录音",
   pronunciationStopRecording: "停止录音",
   pronunciationRecordingHint:
-    "朗读目标汉字，录音最长 15 秒。也可上传 PCM WAV。",
+    "朗读目标文本，录音最长 15 秒。也可上传 PCM WAV。",
   pronunciationRecordingFinishing: "正在保存完整录音…",
   pronunciationRetry: "这段录音难以评估，请再读一次。",
   pronunciationOverall: "综合发音评分 {{score}}",
@@ -737,7 +750,7 @@ const en: {
   docGuideAsrFlow:
     "Synchronous: POST /v1/audio/transcriptions with WAV. Background: upload WAV → POST /v1/tasks (capability=asr) → poll → result.text.",
   docGuidePronunciationFlow:
-    "POST /v1/audio/pronunciation with the WAV and reference text for a direct score. For background assessment, upload the WAV, POST /v1/tasks (capability=pronunciation) and poll.",
+    "POST /v1/audio/pronunciation with the WAV and reference text for a direct score. Set language=en for English. For background assessment, upload the WAV, POST /v1/tasks (capability=pronunciation) and poll.",
   docGuideVideoFlow:
     "Upload the required images/audio/video → POST /v1/tasks (capability=video) → poll → download video. Match operation to its required inputs.",
   docGuideSubtitleFlow:
@@ -777,13 +790,14 @@ const en: {
     "Convert a PCM WAV file into text, suitable for short clips or independent recording segments. Submit the file directly as multipart; a separate upload call is unnecessary.",
   docEndpointTranscriptionNext:
     "Read text from a JSON response or the body for text output. For background transcription, upload with POST /v1/files, then submit capability=asr.",
-  docEndpointPronunciationTitle: "Assess Mandarin pronunciation synchronously",
+  docEndpointPronunciationTitle:
+    "Assess Mandarin or English pronunciation synchronously",
   docEndpointPronunciationPurpose:
-    "Send the model name, reference text and recording together. Receive overall and word scores and per-syllable tones without a separate upload or polling.",
+    "Send the model name, reference text and recording together. Receive overall and word scores plus Mandarin tones or English sounds and stress without a separate upload or polling.",
   docEndpointPronunciationNext:
-    "Check retry_recommended first. If true, inspect audio_issues and ask for a new recording. Otherwise read score (0–1) and words[].syllables.",
+    "Check retry_recommended first. If true, inspect audio_issues and ask for a new recording. Otherwise read score (0–1) and check words[].syllables for Mandarin or words[].phones and stress_score for English.",
   docPronunciation:
-    "Send multipart/form-data with model, reference_text (1–32 Han characters) and file (mono or stereo PCM WAV, 8–96 kHz, up to 15 seconds). All three fields are required.",
+    "Send multipart/form-data with model, reference_text (default zh accepts 1–32 Han characters, language=en accepts 1–200 characters with at least one English letter) and file (mono or stereo PCM WAV, 8–96 kHz, up to 15 seconds). All three fields are required.",
   docEndpointTaskCreateTitle: "Submit a background inference task",
   docEndpointTaskCreatePurpose:
     "Create a durable image, speech, video or subtitle job for long calls or processing that continues after leaving the page. Upload required input files first. HTTP 202 means accepted, not completed.",
@@ -867,7 +881,7 @@ const en: {
   docCapability_asr:
     "file_id must identify an unexpired PCM WAV owned by the current user. language is optional (up to 20 characters) and does not change Mock output. response_format accepts json/text (default json); async polling always returns a JSON task, with text in result.text.",
   docCapability_pronunciation:
-    "reference_text takes 1–32 Han characters. file_id must identify an owned PCM WAV recording of up to 15 seconds.",
+    "reference_text accepts 1–32 Han characters by default or 1–200 characters with at least one English letter for language=en. file_id must identify an owned PCM WAV recording of up to 15 seconds.",
   docCapability_video:
     "operation: image_to_video requires image_file_id; start_end also requires end_image_file_id; lip_sync requires image_file_id + audio_file_id; upscale requires video_file_id. Only upscale allows a custom scale. Only lip_sync allows audio_start/audio_end, in seconds, with end after start. Other operations reject unrelated input files. Duration, resolution and operation must be supported by the adapter.",
   docCapability_subtitle:
@@ -879,7 +893,7 @@ const en: {
   docResult_asr:
     "{text: string, mock: boolean}; Mock explicitly returns a simulated transcript.",
   docResult_pronunciation:
-    "The result includes the overall pronunciation score and word and tone details. Ask for another recording when retry_recommended is true.",
+    "The result includes overall and word scores, Mandarin tones or English phone and stress scores. Ask for another recording when retry_recommended is true.",
   docResult_video:
     "{mock: false, files: File[]}; download video from files[].url.",
   docResult_subtitle:
@@ -1157,6 +1171,19 @@ const en: {
   pronunciationPrecision: "Pronunciada weight version",
   pronunciationPrecisionHint:
     "Download the selected version from Model downloads. Before switching an existing model, wait for its tasks to finish and unload it.",
+  pronunciationLanguage: "Assessment language",
+  pronunciationMandarin: "Mandarin",
+  pronunciationEnglish: "English",
+  pronunciationEnglishReference: "Target English text",
+  pronunciationEnglishInvalid:
+    "Enter 1–200 characters with at least one English letter. Numbers, spaces and common punctuation are allowed.",
+  pronunciationEnglishNotice:
+    "Pronunciada assesses English locally on CPU and scores words, sounds and word stress.",
+  pronunciationFluency: "Fluency",
+  pronunciationCompleteness: "Completeness",
+  pronunciationStress: "Word stress",
+  pronunciationPhones: "Sounds",
+  pronunciationHeard: "Heard /{{sound}}/",
   pronunciationReference: "Target Chinese text",
   pronunciationReferenceInvalid: "Enter 1–32 Han characters.",
   pronunciationAssess: "Assess pronunciation",
@@ -1165,7 +1192,7 @@ const en: {
   pronunciationStartRecording: "Start recording",
   pronunciationStopRecording: "Stop recording",
   pronunciationRecordingHint:
-    "Read the target characters. Record for up to 15 seconds or upload a PCM WAV.",
+    "Read the target text. Record for up to 15 seconds or upload a PCM WAV.",
   pronunciationRecordingFinishing: "Saving the complete recording…",
   pronunciationRetry: "This recording is hard to assess. Please read it again.",
   pronunciationOverall: "Overall pronunciation score {{score}}",

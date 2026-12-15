@@ -269,7 +269,7 @@ async def test_gpu_api_worker_device_propagation_and_unload(system, engine_proce
     assert runtime["devices"][0] == device
     assert runtime["devices"][-1]["simulated"] is True
     assert worker.adapters[model["id"]].device == "cuda:1"
-    async with worker.resource_lock:
+    async with worker.model_locks[model["id"]]:
         await worker._unload_locked(model["id"])
     assert engine_process[-1].returncode is not None
     assert model["id"] not in worker.adapters

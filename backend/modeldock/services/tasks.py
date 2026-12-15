@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 from modeldock.adapters import REGISTRY
 from modeldock.entities import CallLog, Model, Outbox, StoredFile, Task, User, uid
 from modeldock.errors import DockError
+from modeldock.infrastructure.runtime import notify_terminal, wake
 from modeldock.security import Principal
 from modeldock.services.files import input_file_ids, staged_file, validate_audio, validate_pronunciation_audio
 from modeldock.services.providers import adapter_config, lock_model
@@ -43,7 +44,10 @@ async def create_task(
     request_id: str,
     *,
     recording: tuple[str, bytes] | None = None,
-) -> Task:
+    realtime: bool = False,
+) -> tuple[Task, int, Outbox]:
+    if recording is not None and capability == "asr":
+        validate_audio(recording[1])
     upload = (
         staged_file(state, principal.user_id, recording[0], "audio/wav", recording[1])
         if recording is not None
@@ -100,7 +104,11 @@ async def create_task(
                 )
         # Lock all references in deterministic order; deletion takes the same row locks.
         for file_id in input_file_ids(payload):
-            file = await session.get(StoredFile, file_id, with_for_update=True)
+            file = (
+                input_file
+                if input_file and input_file.id == file_id
+                else await session.get(StoredFile, file_id, with_for_update=True)
+            )
             if not file or file.user_id != principal.user_id or file.expires_at <= time.time():
                 raise DockError("File not found or expired", "not_found", 404)
             keys = [k for k, v in payload.items() if v == file_id]
@@ -115,13 +123,14 @@ async def create_task(
             )
             if not file.media_type.startswith(expected):
                 raise DockError("Input file has the wrong media type", "invalid_media")
-            if capability == "asr":
+            if capability == "asr" and file is not input_file:
                 validate_audio(await state.storage.read(file.id))
             if capability == "pronunciation":
                 if file.media_type != "audio/wav":
                     raise DockError("Pronunciation assessment requires PCM WAV", "invalid_audio")
                 await asyncio.to_thread(validate_pronunciation_audio, state.storage.path(file.id))
         task = Task(
+            scheduling_class="realtime" if realtime else "background",
             id=uid(),
             user_id=principal.user_id,
             key_id=principal.key_id,
@@ -133,9 +142,10 @@ async def create_task(
             expires_at=time.time() + state.settings.file_retention_days * 86400,
         )
         session.add(task)
-        session.add(Outbox(kind="task", target_id=task.id))
+        item = Outbox(kind="task", target_id=task.id)
+        session.add(item)
         await session.commit()
-        return task
+        return task, model.timeout_seconds, item
 
 
 async def get_owned_task(state: Any, principal: Principal, task_id: str) -> Task:
@@ -149,15 +159,25 @@ async def get_owned_task(state: Any, principal: Principal, task_id: str) -> Task
 async def cancel_task(state: Any, task_id: str) -> None:
     # Queued cancellation wins atomically against worker claim. Running cancellation is cooperative.
     async with state.sessions() as session:
-        await session.execute(
+        queued = await session.scalar(
             update(Task)
             .where(Task.id == task_id, Task.status == "queued")
             .values(status="cancelled", cancel_requested=True, finished_at=time.time())
+            .returning(Task.id)
         )
-        await session.execute(
-            update(Task).where(Task.id == task_id, Task.status == "running").values(cancel_requested=True)
-        )
+        running = None
+        if not queued:
+            running = await session.scalar(
+                update(Task)
+                .where(Task.id == task_id, Task.status == "running")
+                .values(cancel_requested=True)
+                .returning(Task.id)
+            )
         await session.commit()
+    if queued or running:
+        await wake(state.redis, kind="cancel", target_id=task_id)
+    if queued:
+        await notify_terminal(state.redis, task_id, "cancelled")
 
 
 async def record_task_log(state: Any, task: Task) -> None:

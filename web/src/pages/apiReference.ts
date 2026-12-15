@@ -154,7 +154,11 @@ export const taskRequests: Record<string, object> = {
   pronunciation: {
     model: "pronunciada-zh",
     capability: "pronunciation",
-    parameters: { file_id: "uploaded-audio-id", reference_text: "妈" },
+    parameters: {
+      file_id: "uploaded-audio-id",
+      language: "en",
+      reference_text: "Hello, world!",
+    },
   },
   video: {
     model: "your-video-model",

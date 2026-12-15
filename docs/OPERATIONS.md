@@ -96,3 +96,17 @@ docker compose up -d worker api
 备份数据库时，另行安全备份主密钥。恢复时先注入原主密钥，再启动 API/Worker。缺失或错误主密钥不会退回明文，也不会生成替代密钥；Mock 与环境变量方式仍可用。界面只支持替换各连接的 API Key；本版不自动轮换服务器主密钥。必须更换主密钥时，先停止任务并卸载全部关联模型，保留旧主密钥与数据库备份，在 API/Worker 切换后逐一重新填写各连接的厂商 API Key，再恢复调用。
 
 Connections use an authenticated Fernet ciphertext and a persistent environment master key shared by API and Worker. Back up that key separately. Missing or incorrect keys fail closed for stored credentials; legacy environment adapters and Mock remain available. Master-key rotation is manual and requires re-entering connection credentials after draining and unloading models. Provider calls are never made automatically to validate credentials.
+
+## 事件调度升级与排障 / Event scheduling rollout and diagnosis
+
+停接请求并排空在途任务，停止旧版 API 和 Worker。备份后运行 `alembic upgrade head`，确认 `alembic check` 通过。先启动新版单 Worker，再启动配套 API。迁移 d1935b8012af 新增内部调度类别与索引，旧聊天任务回填为 realtime，其余为 background。回滚时先排空并停机，再运行 `alembic downgrade c82d6f1a904e` 并恢复旧版。不要混跑两版命令协议。
+
+Drain requests and stop both processes. Back up the database, run `alembic upgrade head` and `alembic check`, then start one updated Worker followed by the matching API. Revision d1935b8012af adds the scheduling class and index, backfilling chat as realtime and other tasks as background. To roll back, drain and stop both processes, downgrade to c82d6f1a904e, and restore both binaries together.
+
+按 task_id 关联结构化日志。submit_ms 是任务提交阶段，dispatch_ms 从提交后到 Worker 登记，queue_ms 是登记后等待执行名额的时间，load_ms 和 inference_ms 分别为加载和引擎耗时。persist_ms 记录终态事务，notify_ms 从提交后到 API 收到事件。first_token_ms 从 HTTP 请求开始算到首个非空增量，total_ms 统计接口响应就绪或 SSE 结束。不要把各阶段分位数直接相加。
+
+Correlate timings by task_id. Compare submission, dispatch, queue, load, inference, terminal persistence and notification times separately. First token excludes the initial empty role chunk. For streams, total time ends when the stream closes. Calculate percentiles over per-request sums.
+
+持续出现 command_notify_failed、outbox_recovered、terminal_notify_failed 或 result_wait_fallback 时检查 Redis 连通性、连接数与 Worker 租约。恢复扫描也会在重启时记录。等待事件占用 Redis 连接，不持有 SQL 会话。并发容量规划需为阻塞读取、命令和心跳留足连接。
+
+Repeated command_notify_failed, outbox_recovered, terminal_notify_failed or result_wait_fallback events warrant checking Redis connectivity, connection counts and the Worker lease. Recovery also occurs during startup. Budget Redis connections for blocking reads, commands and heartbeats. Event waits release database sessions.

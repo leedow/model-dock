@@ -175,3 +175,9 @@ v1 使用原项目的 AppID/Token/Cluster 鉴权和同步 base64 结果；v3 使
 ## 验证边界 / Validation boundary
 
 所有普通测试和浏览器测试使用假上游、临时文件及可丢弃数据库，不访问付费推理。通过这些测试表示协议转换、任务和权限流程符合本地测试合约；不代表供应商账号权限、工作流图、实时 API 或真实生成质量已完成联调。
+
+### 首次查询 / First status check
+
+RunningHub、ComfyUI 与火山引擎 TTS v3 在记录上游 ID 后立即查询。未完成时按 poll_interval 再查。查询遇到可重试的 429 或网关错误时，等待配置间隔和有效 Retry-After 的较大值。创建请求仍只发送一次。
+
+RunningHub, ComfyUI and Volcengine TTS v3 check status immediately after recording the upstream ID. Pending jobs wait for poll_interval before another check. Retryable rate-limit and gateway responses back off for at least the configured interval and any valid Retry-After value. Submission remains single-attempt.

@@ -8,11 +8,16 @@ PostgreSQL 保存用户、模型、授权、会话摘要、Key 摘要、任务�
 
 ## 提交、消费与恢复
 
-1. API 在一个事务中创建 queued 任务与 Outbox。
-2. Worker 将未投递 Outbox 发往 Redis Streams，再提交 delivered 标记。中途崩溃允许重复投递。
-3. Worker 通过数据库条件更新 `queued → running` 原子领取任务；重复消息无法重复执行已领取或终态任务。
-4. 结果写入数据库，并通过 Redis 将文本增量发给 API。同步调用轮询同一任务结果，异步调用返回任务 ID。
-5. 重启时 Worker 获取唯一租约，将前任 running 标为 `worker_lost`；queued 任务重新写入 Outbox。生成任务不会自动重试，避免重复外部副作用。
+1. API 在同一事务中提交 queued 任务和 Outbox。同步 ASR 与发音评测的录音记录随任务提交。提交后立即通过 Redis Streams 发送通知，通知失败不会撤销任务。
+2. Redis 通知唤醒 Worker，Worker 一次读取当前未投递的 Outbox 调度信息。每秒核对数据库中的 queued ID 与内存队列，分批补取缺失任务的调度信息，即使原 Outbox 已投递或清理也能恢复领取事务回滚的任务。每轮先登记全部候选任务，再按模型分配名额，最后分批确认本轮读取的 Outbox。取消先写数据库再通知，另有每秒检查。
+3. 每个模型按可用名额调度。同步及流式接口为 realtime，后台提交与重试为 background，各类按创建时间排序。两类都排队时连续调度 8 个实时请求后给后台 1 次机会。后台等待满 30 秒时优先获得下一名额，持续超龄积压时两类交替。已经执行的推理不会被抢占。本地语音引擎每进程仅允许一个调用。
+4. 取得名额后通过条件更新 queued → running 领取任务，重复通知不会重复推理。模型超时从任务创建时计算，包含排队、加载与推理。同步调用另有 10 秒响应余量。
+5. Worker 提交终态后发布 done、error 或 cancelled 事件，然后写调用日志。API 从 0-0 读取任务流，有 delta 就转发，终态事件到达后读库确认。阻塞空读约 1 秒时查库兜底。非流式等待发生传输异常时临时轮询数据库。SSE 传输错误会返回结构化错误并请求取消。
+6. 重启后恢复 queued 任务及调度类别，把前任 running 标记为 worker_lost，不自动重复调用上游。
+
+The API commits each task with an outbox row before waking the Worker. A one-second sweep reconciles queued IDs with the in-memory queues, including rolled-back claims whose notifications were already acknowledged. The Worker registers all candidates from the same snapshot before assigning slots and claiming tasks. Sync and streaming calls have priority over background submissions and retries, with FIFO ordering per class. A waiting background job gets a turn after eight interactive admissions or 30 seconds of waiting. Under sustained aging the classes alternate. The timeout includes queueing, loading and inference. A restart recovers queued jobs and fails interrupted jobs without replaying external side effects.
+
+The Worker commits results before sending terminal events. The API reads each task stream from the beginning, forwards deltas directly and checks the database on a terminal event or an idle read. Non-streaming waits fall back to polling during a transport failure. Disconnects request cooperative cancellation.
 
 Redis 命令流有界保留；数据库 queued 扫描负责重启恢复。文本事件流保留一小时、限制长度，用于在线增量读取，不是聊天历史接口。每个任务独立事件流避免跨用户串流，业务客户端只能经所有权校验后的 HTTP 接口访问。
 
@@ -20,7 +25,11 @@ Redis 命令流有界保留；数据库 queued 扫描负责重启恢复。文本
 
 ## 模型状态与资源
 
-启用状态决定是否接受新调用，运行状态决定是否已有实例。加载、资源预算和卸载受统一锁保护；每个模型使用独立信号量限制推理并发。加载请求共享已经加载的实例。活跃计数包含正在加载的执行请求，避免加载期间被卸载。
+启用状态决定是否接受新调用，运行状态决定是否已有实例。模型独立管理加载和卸载。分配名额时增加活跃引用，完成清理后释放。已加载的模型可以在其他模型启动期间继续推理。每台设备独立核算加载中的显存预留与已加载实例，实际引擎启动在设备锁外执行。加载失败或取消释放预留。
+
+当 CUDA 实测空闲显存和配置预算都足够，但再扣除加载预留会导致容量不足时，Worker 在设备锁外等待预留变动，重新探测后再决定是否需要回收空闲实例。停用引发的卸载在写入卸载状态时再次检查启用标记，已重新启用的模型会跳过旧排空命令。
+
+Each model has its own lifecycle lock. Admission accounts for active references, loaded instances and pending device reservations. Slow engine startup runs outside the device lock. Failed or cancelled loads release their reservations. If the CUDA sample may already include a pending allocation, the Worker waits outside the device lock and samples again when reservations change. An unload triggered by disabling a model checks the current enabled flag atomically, so a delayed drain cannot unload a re-enabled model.
 
 虚拟 GPU 默认 24576 MB。运行在 cpu 的模型不计入虚拟显存。资源不足时按最近使用时间释放无在途请求的模型；不足仍返回 `resource_exhausted`。维护循环仅回收空闲、无活跃请求的实例。
 
@@ -28,11 +37,13 @@ Redis 命令流有界保留；数据库 queued 扫描负责重启恢复。文本
 
 ## 取消与保留
 
-排队取消用数据库条件更新抢占 Worker 领取；执行中取消先置 cancel_requested，由 Worker 取消协程并调用 Adapter.cancel。只有停止后才进入 cancelled。同步超时和客户端中断文本流同样请求取消。
+排队取消用数据库条件更新抢占 Worker 领取；执行中取消先置 cancel_requested，由 Worker 取消协程并调用 Adapter.cancel。只有停止后才进入 cancelled。同步超时、客户端断开及中断文本流同样请求取消。
 
 任务与文件保留期默认 7 天，日志 30 天，每 30 秒维护一次。queued/running 输入文件不会被物理清理或手动删除；过期文件不再对新请求开放。任务结果文件已过期或手动删除时，历史任务仍可能包含旧引用，下载返回 404。
 
-运行任务所需输入保存在 Task.payload，和日志分离；终态任务到期后清理输入。调用日志只记录元数据，不保存完整文本或音频。Worker 重启会补齐缺失的终态日志，任务 ID 作为日志主键防止重复记录。
+运行任务所需输入保存在 Task.payload，和日志分离。调用日志只记录元数据，不保存完整文本或音频。Worker 分批补齐缺失的终态日志，任务 ID 作为日志主键防止重复记录。已过期的任务仅在日志已写入或日志保留期已过时物理删除。等待补写期间，过期任务对用户仍不可见。
+
+The Worker backfills missing call metadata in batches using the task ID as the log key. Expired tasks are hidden from callers and are physically deleted only after the log has been written or its retention period has elapsed.
 
 ## 扩展方向
 

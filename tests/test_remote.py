@@ -245,6 +245,8 @@ async def test_provider_success(name, remote_context, media, monkeypatch):
     monkeypatch.setenv("TEST_PROVIDER_KEY", "fake-secret")
     monkeypatch.setenv("TEST_PROVIDER_APP", "fake-app")
     config = configure(name)
+    # A completed first query must not wait for the configured polling interval.
+    config["poll_interval"] = 15
     validate_adapter(name, REGISTRY[name].capability, config, False)
     adapter = REGISTRY[name](config)
     await adapter.load()

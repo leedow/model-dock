@@ -1,5 +1,59 @@
 # 验证记录
 
+## 2026-12-15 Worker 调度与恢复修复 / Worker scheduling and recovery fixes
+
+新增 7 个回归用例，覆盖领取事务超时回滚、Redis 首批 100 条通知之外的实时任务、501 条积压任务跨批恢复、重新启用后的过期排空命令、105 条过期任务补写日志、CUDA 探测与预留重叠、模型加载事务回滚期间的取消。使用独立 Redis 额外重复 20 次流式传输中断，任务均进入 cancelled。
+
+临时 SQLite 和 fakeredis 全量回归 228 项通过、6 项跳过。一次性 Colima 中的 PostgreSQL 18 配合独立 Redis 8.6.3 全量回归 230 项通过、4 项跳过，跳过原因是缺少 NumPy、MCP 以及 macOS 不支持 Linux 父进程退出信号。独立 API 和 Worker 进程验证通过 SSE、Worker 强制中断和重启后的排队任务恢复。Ruff、mypy、前端 lint、9 项 Vitest、构建和格式检查通过。Playwright 使用本机 Chrome 执行工作台、移动端和 GPU 配置 3 项测试，均通过。未使用物理 GPU、真实权重或付费服务，未验证完整容器部署。
+
+Seven new regression cases cover claim rollback, priority across notification and recovery batches, obsolete drain commands, log retention, overlapping CUDA allocations and cancellation during load rollback. All 20 simulated stream disconnects with a dedicated Redis instance ended in cancellation. The SQLite/fakeredis suite passed 228 tests with six skips. PostgreSQL 18 and Redis 8.6.3 passed 230 tests with four skips for optional dependencies and a Linux-only signal. Separate API and Worker processes passed streaming and abrupt restart recovery checks. Static checks, the web build, nine frontend unit tests and three Chrome browser tests passed. Physical GPUs, model weights, paid services and full container deployment were outside this run.
+
+使用下文的 `process_smoke.py --benchmark` 对预热的 mock-chat 重复两轮测试。两轮各 1,520 次请求均成功。串行调度和通知合计 P50 为 2.23 / 2.25 ms，P95 为 5.78 / 5.11 ms。下表列出端到端 HTTP P95，单位为毫秒。两轮高并发延迟均高于下文早期记录，未在相同环境下对旧版本做对照，无法判定差异来源。
+
+Two warm mock-chat benchmark runs completed all 1,520 requests each. Serial dispatch plus notification took 5.78 and 5.11 ms at P95. Concurrent HTTP latency exceeded the earlier measurements below. The previous version was not rerun under identical conditions, so these measurements do not establish the cause.
+
+| 并发 / Concurrency | 每轮请求数 / Requests per run | HTTP P95 ms (1) | HTTP P95 ms (2) |
+|---:|---:|---:|---:|
+| 1 | 1000 | 38.33 | 43.29 |
+| 8 | 160 | 510.33 | 420.98 |
+| 32 | 160 | 596.52 | 1149.42 |
+| 100 | 200 | 1209.67 | 1417.95 |
+
+## 2026-12-15 英语发音评测 / English pronunciation assessment
+
+使用临时 SQLite、fakeredis 和替身评分引擎验证默认普通话与显式 `language=en`。后端全量运行通过 222 项，因缺少 SciPy、Linux 信号和 PostgreSQL 行锁环境跳过 4 项。补充英文短录音和三种精度的语言选择断言后，语音、OpenAPI 和 MCP 复测通过 30 项。使用校验过锁文件哈希的 Pronunciada 1.1.0 源码验证了 6 组英文文本转音素和模拟结果序列化，覆盖缩写、弯引号、数字和 200 字符边界。未下载 ZIPA 权重，未验证真实录音评分质量或部署。
+
+前端 lint、格式、构建和 9 项 Vitest 通过，构建保留包体积提示。Playwright 的 12 项文档和录音场景均通过，其中语言切换改为点击可见标签后单独复测通过。Ruff 静态检查、mypy 和本次改动文件的格式检查通过。全仓 Ruff 格式检查仍报告已有 `worker.py` 调度代码的格式差异。
+
+A disposable SQLite/fakeredis run with stand-in scoring passed 222 tests and skipped four requiring SciPy, Linux signals or PostgreSQL row locks. All 30 focused speech, OpenAPI and MCP checks passed after adding English short-audio and precision coverage. Six examples exercised the pinned Pronunciada 1.1.0 English dictionary and result types with simulated scores, including a 200-character input. No ZIPA download, real acoustic scoring or deployment verification was performed.
+
+Frontend lint, formatting, build and nine Vitest tests passed with the existing bundle size warning. All 12 documentation and recording scenarios passed across the Playwright run and the focused language-switch rerun. Ruff lint, mypy and formatting of the files changed here passed. The repository-wide format check flagged existing scheduling code in `worker.py`.
+
+## 2026-12-15 事件调度与实时优先 / Event-driven scheduling
+
+在一次性 Colima 虚拟机中使用项目锁定的 PostgreSQL 18 镜像，宿主运行独立 Redis 8.6.3、API 和单 Worker。通过管理会话调用已预热的 mock-chat，模型并发为 8，加载和推理延迟均设为 0。改造前快照的 50 次串行请求端到端 P50 为 267.81 ms，P95 为 348.26 ms。改造后单独运行的 1000 次串行请求为 14.98 / 24.84 ms，逐请求合计 dispatch_ms 与 notify_ms 为 2.05 / 3.30 ms。与浏览器测试同时运行的一轮端到端 P95 达到 165.83 ms，宿主负载会影响结果。
+
+The baseline used 50 sequential requests against the previous code. With 1,000 warm serial calls the updated API delivered HTTP P50/P95 of 14.98/24.84 ms in isolation. Dispatch plus result notification took 2.05/3.30 ms per request at P50/P95. HTTP P95 rose to 165.83 ms during a separate run alongside browser tests. These are local Mock measurements with zero artificial delay. Real model, GPU and paid provider performance remain unverified.
+
+复现时将 `PROCESS_DATABASE_URL` 和 `PROCESS_REDIS_URL` 指向全新、可丢弃的专用 PostgreSQL 和 Redis 库。在已安装开发依赖的仓库根目录执行 `.venv/bin/python tests/process_smoke.py --benchmark`。脚本会迁移和初始化测试库、修改 Mock 配置并使用本机端口 8011。每次使用新的空库，管理员密码按运行随机生成。下面是启用 SQL 统计后的一次独立复测，所有 1520 次请求均成功。
+
+Run `.venv/bin/python tests/process_smoke.py --benchmark` with fresh disposable PROCESS_DATABASE_URL and PROCESS_REDIS_URL values for each run. It migrates the test database, initializes a random administrator password, configures Mock and uses port 8011. The table shows a separate instrumented run. All 1,520 measured calls succeeded.
+
+| 并发 / Concurrency | 样本 / Calls | HTTP P50 ms | P95 ms | P99 ms |
+|---:|---:|---:|---:|---:|
+| 1 | 1000 | 15.74 | 33.45 | 68.49 |
+| 8 | 160 | 130.29 | 208.82 | 222.43 |
+| 32 | 160 | 329.67 | 671.30 | 690.26 |
+| 100 | 200 | 617.93 | 832.67 | 857.68 |
+
+串行调度和通知合计 P50/P95/P99 为 2.17/4.53/8.02 ms。含启动和维护，API 与 Worker 分别执行约 13700 和 13200 条 SQL，连接池各自最高借出 15 条连接。高并发仍受数据库和模型容量约束。未使用真实权重、GPU 或付费上游。
+
+Serial dispatch plus notification P50/P95/P99 was 2.17/4.53/8.02 ms. Including startup and maintenance, the API and Worker executed approximately 13,700 and 13,200 statements respectively. Each pool peaked at 15 checked-out connections. Concurrency still incurs database contention and model queueing.
+
+PostgreSQL 与 Redis 下 pytest 228 项通过，macOS 跳过 1 项 Linux 父进程信号测试。分进程 SSE、杀掉 Worker 后排队恢复、迁移回滚与再升级、3093 条历史聊天回填及 Alembic check 均通过。Ruff、mypy、前端 lint、格式、构建及 9 项 Vitest 通过，构建仍有大包提示。Playwright 全量 28/29 通过，修复语音测试的跨用例选择器与慢下载夹具后，复测模型下载、语音和录音 9/9 通过。
+
+PostgreSQL/Redis pytest passed 228 tests with one Linux-only parent-death test skipped on macOS. Separate-process SSE and crash recovery, migration rollback/reapply, backfill of 3,093 chat rows and Alembic check passed. Ruff, mypy, frontend lint, format, build and nine Vitest tests passed with a bundle-size warning. Playwright passed 28 of 29 in the full run. After scoping the registration selector and restoring the slow-download fixture, all nine focused browser tests passed.
+
 ## 2026-12-14 同步评测的录音清理与文件删除
 
 录音元数据、评测任务和 Outbox 在同一事务中提交。验证了 Redis 快照读取失败、录音记录写入后事务异常和提交前取消，均未留下录音或任务。提交后等待超时仍保留录音供重试。文件删除在单连接池下通过，待处理任务仍能阻止删除。

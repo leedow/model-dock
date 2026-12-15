@@ -1,7 +1,6 @@
 """Offline browser fixtures for downloads and speech. Never imported by production."""
 
 import asyncio
-import hashlib
 
 import httpx
 from modeldock.adapters import REGISTRY
@@ -20,28 +19,12 @@ def install() -> None:
             yield b"cancel fixture"
 
     def respond(request):
-        preset = next(p for p in CATALOG.values() if p.repo in request.url.path)
-        names = {name for entry in CATALOG.values() if entry.repo == preset.repo for name in entry.files}
-        files = {name: ("browser fixture:" + name).encode() for name in sorted(names)}
-        if "/api/models/" in request.url.path:
-            return httpx.Response(
-                200,
-                json={
-                    "sha": "b" * 40,
-                    "siblings": [
-                        {
-                            "rfilename": name,
-                            "size": len(content),
-                            "blobId": hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest(),
-                        }
-                        for name, content in files.items()
-                    ],
-                },
-            )
-        if preset.adapter == "local.paraformer.asr":
+        from test_model_downloads import fixture_hub_response
+
+        # Only this fixture must remain in flight until the UI requests cancellation.
+        if CATALOG["paraformer"].repo in request.url.path and "/resolve/" in request.url.path:
             return httpx.Response(200, stream=SlowBody())
-        name = request.url.path.split("/resolve/" + "b" * 40 + "/", 1)[1]
-        return httpx.Response(200, content=files[name])
+        return fixture_hub_response(request)
 
     DownloadManager.client = lambda _: httpx.AsyncClient(transport=httpx.MockTransport(respond))
 
@@ -80,9 +63,13 @@ def install() -> None:
 
         async def infer(self, payload):
             text = payload["reference_text"]
+            english = payload.get("language") == "en"
             result = PronunciationOutput.model_validate(
                 {
                     "reference_text": text,
+                    "language": payload.get("language", "zh"),
+                    "fluency": 0.85 if english else None,
+                    "completeness": 1.0 if english else None,
                     "score": 0.75,
                     "retry_recommended": False,
                     "audio_issues": [],
@@ -92,9 +79,11 @@ def install() -> None:
                             "score": 0.75,
                             "sounds_score": 0.9,
                             "omitted": False,
-                            "syllables": [
-                                {"text": text, "expected_tone": 1, "heard_tone": 3, "tone_score": 0.25}
-                            ],
+                            "stress_score": 0.8 if english else None,
+                            "phones": [{"ipa": "h", "score": 0.9, "heard": None}] if english else [],
+                            "syllables": []
+                            if english
+                            else [{"text": text, "expected_tone": 1, "heard_tone": 3, "tone_score": 0.25}],
                         }
                     ],
                 }

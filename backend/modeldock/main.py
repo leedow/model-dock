@@ -70,6 +70,7 @@ def create_app(settings: Any = None, sessions: Any = None, redis: Any = None) ->
         supplied = request.headers.get("x-request-id", "")
         request.state.request_id = supplied if re.fullmatch(r"[a-zA-Z0-9._-]{1,80}", supplied) else uid()
         start = time.monotonic()
+        request.state.started_at = start
         try:
             response = await call_next(request)
         except Exception:
@@ -96,6 +97,10 @@ def create_app(settings: Any = None, sessions: Any = None, redis: Any = None) ->
                 "path": request.url.path,
                 "status": response.status_code,
                 "duration_ms": round((time.monotonic() - start) * 1000),
+                "task_id": getattr(request.state, "task_id", None),
+                "total_ms": round((time.monotonic() - start) * 1000, 3)
+                if not response.headers.get("content-type", "").startswith("text/event-stream")
+                else None,
             },
         )
         # Rejected inference calls do not have a Task; retain metadata without request content.

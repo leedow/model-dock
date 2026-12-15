@@ -95,7 +95,7 @@ sequenceDiagram
 | 图片 / Images | 文生图：POST /v1/images/generations → 鉴权下载；后台生成：POST /v1/tasks (capability=image) → 轮询 → 下载。图片编辑需先上传图片。<br>Text-to-image: POST /v1/images/generations → authenticated download. Background: POST /v1/tasks (capability=image) → poll → download. Upload an image first for editing. |
 | 语音合成 / Speech | POST /v1/audio/speech → 保存/播放音频二进制；后台合成：POST /v1/tasks (capability=tts) → 轮询 → 下载音频。<br>POST /v1/audio/speech → save/play audio bytes. Background: POST /v1/tasks (capability=tts) → poll → download audio. |
 | 语音识别 / ASR | 同步：POST /v1/audio/transcriptions（带 WAV）；后台：上传 WAV → POST /v1/tasks (capability=asr) → 轮询 → result.text。<br>Synchronous: POST /v1/audio/transcriptions with WAV. Background: upload WAV → POST /v1/tasks (capability=asr) → poll → result.text. |
-| 发音评测 / Pronunciation | 同步调用 POST /v1/audio/pronunciation，随 WAV 提交目标汉字，直接读取评分。后台评测先上传 WAV，再提交 POST /v1/tasks（capability=pronunciation）并轮询。<br>POST /v1/audio/pronunciation with the WAV and reference text for a direct score. For background assessment, upload the WAV, POST /v1/tasks (capability=pronunciation) and poll. |
+| 发音评测 / Pronunciation | 同步调用 POST /v1/audio/pronunciation，随 WAV 提交目标文本（英语加 `language=en`），直接读取评分。后台评测先上传 WAV，再提交 POST /v1/tasks（capability=pronunciation）并轮询。<br>POST /v1/audio/pronunciation with the WAV and reference text for a direct score. Set `language=en` for English. For background assessment, upload the WAV, POST /v1/tasks (capability=pronunciation) and poll. |
 | 视频 / Video | 上传所需图片/音频/视频 → POST /v1/tasks (capability=video) → 轮询 → 下载视频；operation 与输入须匹配。<br>Upload the required images/audio/video → POST /v1/tasks (capability=video) → poll → download video. Match operation to its required inputs. |
 | 字幕 / Subtitles | 上传音频，准备 text 或上传文本 → POST /v1/tasks (capability=subtitle) → 轮询 → 下载 ASS 字幕。<br>Upload audio, provide text or upload a text file → POST /v1/tasks (capability=subtitle) → poll → download ASS subtitles. |
 
@@ -259,15 +259,15 @@ Convert a PCM WAV file into text, suitable for short clips or independent record
 
 Read text from a JSON response or the body for text output. For background transcription, upload with POST /v1/files, then submit capability=asr.
 
-### POST `/v1/audio/pronunciation` — 同步评测普通话发音 / Assess Mandarin pronunciation synchronously
+### POST `/v1/audio/pronunciation` — 同步评测普通话或英语发音 / Assess Mandarin or English pronunciation synchronously
 
-用 multipart/form-data 一次提交 `model`、`reference_text`（1–32 个汉字）与 `file`（最长 15 秒的 PCM WAV）。参见[同步调用示例](API.md#同步发音评测--synchronous-pronunciation-assessment)。
+用 multipart/form-data 一次提交 `model`、`reference_text`（默认 `zh` 为 1–32 个汉字，`language=en` 为 1–200 个英文字符）与 `file`（最长 15 秒的 PCM WAV）。参见[同步调用示例](API.md#同步发音评测--synchronous-pronunciation-assessment)。
 
-Send `model`, `reference_text` (1–32 Han characters) and `file` (PCM WAV up to 15 seconds) together as multipart/form-data. See the [synchronous example](API.md#同步发音评测--synchronous-pronunciation-assessment).
+Send `model`, `reference_text` (default `zh` for 1–32 Han characters or `language=en` for 1–200 characters of English text) and `file` (PCM WAV up to 15 seconds) together as multipart/form-data. See the [synchronous example](API.md#同步发音评测--synchronous-pronunciation-assessment).
 
-直接读取 `score` 和 `words[].syllables`。若 `retry_recommended` 为 true，请根据 `audio_issues` 提示重录。
+读取 `score`、中文声调 `words[].syllables` 或英文音素 `words[].phones`。若 `retry_recommended` 为 true，请根据 `audio_issues` 提示重录。
 
-Read `score` and `words[].syllables` directly. If `retry_recommended` is true, check `audio_issues` and ask for another recording.
+Read `score` and either Mandarin `words[].syllables` or English `words[].phones`. If `retry_recommended` is true, check `audio_issues` and ask for another recording.
 
 ### POST `/v1/tasks` — 提交后台推理任务 / Submit a background inference task
 

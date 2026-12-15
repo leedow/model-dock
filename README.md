@@ -49,7 +49,7 @@ flowchart LR
   UI[React 管理工作台] --> API[FastAPI / API 与控制面]
   Apps[业务系统 / OpenAI SDK] --> API
   API --> PG[(PostgreSQL / 配置、权限、任务与 Outbox)]
-  API <-->|结果轮询 / SSE| Redis[(Redis Streams / 命令、事件和租约)]
+  API <-->|任务通知与 SSE| Redis[(Redis Streams / 命令、事件和租约)]
   PG <--> Worker[独立 Runtime Worker]
   Redis <--> Worker
   Worker --> Adapter[Adapter Registry]
@@ -59,7 +59,9 @@ flowchart LR
   Worker --> Files
 ```
 
-API 进程不加载模型。首版一个 Runtime Worker 持有模型实例、处理资源预算、并发、取消和空闲回收；Redis 租约拒绝重复 Worker。PostgreSQL 是任务状态的事实来源，Outbox 防止提交和投递之间丢任务。重启恢复排队任务，失联时正在运行的任务标为失败，需显式重试。
+API 进程不加载模型。首版一个 Runtime Worker 持有模型实例、处理资源预算、并发、取消和空闲回收；Redis 租约拒绝重复 Worker。PostgreSQL 持久化任务与 Outbox，API 提交后立即唤醒 Worker，终态提交后通过 Redis 通知 API。每个模型优先调度同步和流式请求，后台任务有公平调度保障。重启恢复排队任务，失联时正在运行的任务标为失败，需显式重试。
+
+The API wakes the single Worker after committing a task and its outbox record. Redis events wake synchronous callers when results are committed. Each model prioritizes interactive work while reserving turns for background jobs.
 
 前端支持中英文与浅色/深色主题。模型、资源、在线测试、任务、文件、Key、调用日志和用户页面连接后端；页面刷新不影响异步任务。
 
@@ -77,9 +79,9 @@ Speech recognition in the playground supports WAV uploads and live microphone re
 
 Start with the [integration guide](docs/INTEGRATION.md) for the complete call sequence, endpoint purposes and a runnable example. The console Documentation page includes the same six-step flow.
 
-普通话发音评测支持输入汉字和录音，在本地 CPU 返回整体评分和逐音节声调。启用见 [Pronunciada 配置](docs/SPEECH.md#普通话发音评测--mandarin-pronunciation-assessment)，可[同步返回评分](docs/API.md#同步发音评测--synchronous-pronunciation-assessment)，也可通过[异步任务](docs/TASKS.md#普通话发音评测--mandarin-pronunciation)或 [MCP](docs/MCP.md) 调用。
+发音评测支持普通话和英语，可共用同一份 Pronunciada 权重。提交目标文本和录音，默认评估普通话声调，传入 `language=en` 可评估英语单词、音素和重音。启用见 [Pronunciada 配置](docs/SPEECH.md#中英文发音评测--mandarin-and-english-pronunciation-assessment)，可[同步返回评分](docs/API.md#同步发音评测--synchronous-pronunciation-assessment)，也可通过[异步任务](docs/TASKS.md#中英文发音评测--mandarin-and-english-pronunciation)或 [MCP](docs/MCP.md) 调用。
 
-Mandarin pronunciation assessment takes Han text and a recording and returns an overall score and per-syllable tones on local CPU. See [Pronunciada setup](docs/SPEECH.md#普通话发音评测--mandarin-pronunciation-assessment), the [synchronous API](docs/API.md#同步发音评测--synchronous-pronunciation-assessment), [async tasks](docs/TASKS.md#普通话发音评测--mandarin-pronunciation) and the [MCP guide](docs/MCP.md).
+Pronunciation assessment uses the same local CPU weights for Mandarin and English. Send text and audio for Mandarin tones by default or set `language=en` for English word, phone and stress scores. See [Pronunciada setup](docs/SPEECH.md#中英文发音评测--mandarin-and-english-pronunciation-assessment), the [synchronous API](docs/API.md#同步发音评测--synchronous-pronunciation-assessment), [async tasks](docs/TASKS.md#中英文发音评测--mandarin-and-english-pronunciation) and the [MCP guide](docs/MCP.md).
 
 
 先在工作台创建只允许所需模型的 API Key，然后将其放入环境变量。

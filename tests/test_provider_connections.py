@@ -288,7 +288,7 @@ async def test_pending_load_blocks_connection_edit(connected):
     client, app, worker, requests = connected
     c = await connection(client)
     m = await model(client, c)
-    async with worker.resource_lock:
+    async with worker.model_locks[m["id"]]:
         response = await client.post(f"/api/v1/models/{m['id']}/load")
         assert response.status_code == 202
         assert response.json()["state"] == "loading"

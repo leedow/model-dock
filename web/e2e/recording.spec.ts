@@ -257,7 +257,7 @@ test("recording automatically stops at its time limit and finishes pending recog
   ).toBeEnabled();
 });
 
-test("pronunciation sends the full recording and shows expected and heard tones", async ({
+test("pronunciation sends the full recording and switches between Mandarin tones and English scores", async ({
   page,
 }) => {
   await login(page);
@@ -292,5 +292,19 @@ test("pronunciation sends the full recording and shows expected and heard tones"
   await expect(
     page.getByText("模型识别的声调与目标声调不同，可以再读一次。"),
   ).toBeVisible();
+  await page.getByText("英语", { exact: true }).click();
+  await expect(page.getByRole("radio", { name: "英语" })).toBeChecked();
+  const english = page.getByLabel("目标英文");
+  await expect(english).toBeEmpty();
+  await expect(page.getByText(/目标 一声/)).toHaveCount(0);
+  await english.fill("Hello你好");
+  await expect(page.getByText(/至少包含一个英文字母/)).toBeVisible();
+  await english.fill("Hello!");
+  await page.getByRole("button", { name: "评估发音", exact: true }).click();
+  await expect(page.getByText(/流利度 85% · 完整度 100%/)).toBeVisible();
+  await expect(page.getByText(/重音 80%/)).toBeVisible();
+  await expect(page.getByText("/h/ 90%")).toBeVisible();
+  await page.getByText("普通话", { exact: true }).click();
+  await expect(page.getByLabel("目标汉字")).toBeEmpty();
   expect(transcriptions).toBe(0);
 });

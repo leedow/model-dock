@@ -14,8 +14,8 @@ test("speech model downloads, registration, local playback and cancellation", as
     .locator(".ant-card")
     .filter({ hasText: "Kokoro Chinese 1.1" });
   await kokoro.getByRole("button", { name: "下载模型", exact: true }).click();
-  await expect(drawer.getByText("已完成", { exact: true })).toBeVisible();
-  await drawer.getByRole("button", { name: "创建模型配置" }).click();
+  await expect(kokoro.getByText("已完成", { exact: true })).toBeVisible();
+  await kokoro.getByRole("button", { name: "创建模型配置" }).click();
   await page.keyboard.press("Escape");
   await page.getByPlaceholder("搜索模型名称…").fill("local-kokoro");
   const row = page.getByRole("article").filter({ hasText: "local-kokoro" });

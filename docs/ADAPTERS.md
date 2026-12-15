@@ -14,7 +14,7 @@ Open **Adapters** (`/adapters`) in the sidebar after signing in. All signed-in u
 
 本地语音 Adapter、子进程生命周期、可选依赖和主模型下载见 [语音模型指南](SPEECH.md)。
 
-模型通过 `adapter` 名称关联注册表，`capability` 为 `chat`、`image`、`tts`、`asr`、`pronunciation`、`video`、`subtitle` 之一。API、任务系统、鉴权和文件元数据不应感知具体推理框架。普通话发音评测见 [Pronunciada 配置](SPEECH.md#普通话发音评测--mandarin-pronunciation-assessment)。
+模型通过 `adapter` 名称关联注册表，`capability` 为 `chat`、`image`、`tts`、`asr`、`pronunciation`、`video`、`subtitle` 之一。API、任务系统、鉴权和文件元数据不应感知具体推理框架。普通话和英语发音评测见 [Pronunciada 配置](SPEECH.md#中英文发音评测--mandarin-and-english-pronunciation-assessment)。
 
 ## 必须实现的能力
 

@@ -18,7 +18,6 @@ from modeldock.adapters.base import Artifact, BaseAdapter, InferenceResult, cont
 from modeldock.adapters.remote import RemoteConfig
 from modeldock.config import get_settings
 from modeldock.errors import DockError
-from modeldock.schemas import PronunciationOutput
 from modeldock.services.files import validate_audio
 
 
@@ -255,8 +254,15 @@ class LocalSpeechAdapter(BaseAdapter):
                         raise DockError("Invalid transcription result", "invalid_output", 502)
                     return InferenceResult({"text": result["text"], "mock": False})
                 if self.capability == "pronunciation":
+                    from modeldock.schemas import PronunciationOutput
+
                     try:
                         assessment = PronunciationOutput.model_validate(result)
+                        if (
+                            assessment.language != payload.get("language", "zh")
+                            or assessment.reference_text != payload["reference_text"]
+                        ):
+                            raise DockError("Mismatched pronunciation result", "invalid_output", 502)
                     except ValidationError:
                         raise DockError("Invalid pronunciation result", "invalid_output", 502) from None
                     return InferenceResult(assessment.model_dump())
