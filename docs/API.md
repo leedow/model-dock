@@ -13,9 +13,9 @@ Read the [application integration guide](INTEGRATION.md) for preparation, keys, 
 
 ## 本地模型与主模型下载 / Local models and downloads
 
-语音协议继续使用 `/v1/audio/transcriptions`、`/v1/audio/speech` 和 `/v1/tasks`。配置示例由 `/api/v1/adapters` 返回。`local_speech=true` 表示本地语音引擎，`supports_cuda=true` 的适配器还可配置 `cuda:N`。CUDA 需正数 `memory_mb` 且 Worker 显式启用 GPU。PCM WAV、格式、音色和安装见 [语音指南](SPEECH.md)。真实语音返回 `mock=false`。
+语音接口包括 `/v1/audio/transcriptions`、`/v1/audio/speech`、`/v1/audio/pronunciation` 和 `/v1/tasks`。配置示例由 `/api/v1/adapters` 返回。`local_speech=true` 表示本地语音引擎，`supports_cuda=true` 的适配器还可配置 `cuda:N`。CUDA 需正数 `memory_mb` 且 Worker 显式启用 GPU。PCM WAV、格式、音色和安装见 [语音指南](SPEECH.md)。真实语音返回 `mock=false`。
 
-Speech uses `/v1/audio/transcriptions`, `/v1/audio/speech` and `/v1/tasks`. `/api/v1/adapters` exposes configuration examples. `local_speech=true` identifies a local speech engine. `supports_cuda=true` identifies adapters that can also use `cuda:N` with a positive `memory_mb` and GPU enabled in the Worker. See the [speech guide](SPEECH.md) for inputs, formats, voices and installation. Real speech results have `mock=false`.
+Speech uses `/v1/audio/transcriptions`, `/v1/audio/speech`, `/v1/audio/pronunciation` and `/v1/tasks`. `/api/v1/adapters` exposes configuration examples. `local_speech=true` identifies a local speech engine. `supports_cuda=true` identifies adapters that can also use `cuda:N` with a positive `memory_mb` and GPU enabled in the Worker. See the [speech guide](SPEECH.md) for inputs, formats, voices and installation. Real speech results have `mock=false`.
 
 以下接口只允许管理员 Web 会话，写操作要求 CSRF，API Key 无权调用：
 
@@ -60,10 +60,29 @@ The `local.llama_cpp.chat` adapter serves normal and streaming responses through
 | `POST /v1/images/generations` | model、prompt、size、n、response_format | created、data、mock；每项包含 file_id 及 url 或 b64_json |
 | `POST /v1/audio/speech` | model、input、voice、speed、response_format=wav | audio/wav，`X-File-ID` 指向统一文件记录 |
 | `POST /v1/audio/transcriptions` | multipart：model、file、language、response_format | JSON `{text,mock}` 或 text/plain |
+| `POST /v1/audio/pronunciation` | multipart/form-data，必填 model、reference_text、file | JSON `PronunciationOutput`，含评分、声调和重录建议 |
 
 生图尺寸支持 256x256、512x512、1024x1024，n 为 1–4。TTS voice 为 alloy/echo/nova，speed 为 0.25–4；首版 voice 仅作协议演示，实际生成 440Hz 提示音。ASR 上传仅接受有效 PCM WAV，默认上限 25 MB；language 不改变模拟转写。
 
 同步接口超时会请求取消后台执行。耗时调用推荐异步接口。Mock 媒体结果均明确标记模拟性质。
+
+### 同步发音评测 / Synchronous pronunciation assessment
+
+使用已授权的发音评测模型名、1–32 个汉字和一段最长 15 秒的单声道或双声道 PCM WAV（8–96 kHz）。直接提交录音，无需预上传。服务按当前用户的文件和任务保留策略保存录音与评测记录。
+
+Send an authorized pronunciation model name, 1–32 Han characters and a mono or stereo PCM WAV (8–96 kHz, up to 15 seconds) in one request. The recording and assessment follow the account’s normal file and task retention rules.
+
+```bash
+curl --fail-with-body "$MODELDock_BASE_URL/v1/audio/pronunciation" \
+  -H "Authorization: Bearer $MODELDock_API_KEY" \
+  -F 'model=pronunciada-zh' \
+  -F 'reference_text=妈' \
+  -F 'file=@recording.wav;type=audio/wav'
+```
+
+HTTP 200 的 JSON 正文与[异步任务的 result](TASKS.md#普通话发音评测--mandarin-pronunciation) 结构相同。直接读取 `score`（0–1）和 `words[].syllables`。当 `retry_recommended=true` 时，`score` 为 `null`，请根据 `audio_issues` 提示重录。录音格式或时长不符合要求返回 400 `invalid_audio`，表单校验失败返回 422 `validation_error`，模型无法解析汉字返回 422 `invalid_reference`。
+
+HTTP 200 returns the [async task result](TASKS.md#普通话发音评测--mandarin-pronunciation) directly. Read `score` (0–1) and `words[].syllables` at the top level. When `retry_recommended=true`, `score` is `null`. Use `audio_issues` to request a new recording. Invalid audio format or duration returns 400 `invalid_audio`. Invalid form fields return 422 `validation_error`. If the model cannot interpret the text, it returns 422 `invalid_reference`.
 
 ## 异步任务
 

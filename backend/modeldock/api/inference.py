@@ -23,8 +23,11 @@ from modeldock.schemas import (
     ImageOutput,
     ImageTaskParams,
     ModelList,
+    PronunciationOutput,
     PronunciationParams,
+    ReferenceText,
     SpeechInput,
+    StrictInput,
     SubtitleParams,
     TaskInput,
     TaskList,
@@ -33,7 +36,13 @@ from modeldock.schemas import (
     VideoParams,
 )
 from modeldock.security import Principal, authenticate
-from modeldock.services.files import file_is_busy, owned_file, public_file, save_file, validate_audio
+from modeldock.services.files import (
+    delete_file,
+    owned_file,
+    public_file,
+    save_file,
+    validate_audio,
+)
 from modeldock.services.tasks import TERMINAL, cancel_task, create_task, get_owned_task, public_task
 
 router = APIRouter(prefix="/v1", tags=["Inference"])
@@ -67,27 +76,53 @@ async def models(request: Request, principal: Principal = Depends(authenticate))
 
 
 async def submitted(
-    request: Request, principal: Principal, model: str, capability: str, payload: dict[str, Any]
+    request: Request,
+    principal: Principal,
+    model: str,
+    capability: str,
+    payload: dict[str, Any],
+    *,
+    recording: UploadFile | None = None,
 ) -> Task:
+    state = request.app.state
+    audio = None
+    if recording is not None:
+        audio = (
+            recording.filename or "audio.wav",
+            await recording.read(state.settings.upload_max_mb * 1024 * 1024 + 1),
+        )
     task = await create_task(
-        request.app.state, principal, model, capability, payload, request.state.request_id
+        state,
+        principal,
+        model,
+        capability,
+        payload,
+        request.state.request_id,
+        recording=audio,
     )
     request.state.task_id = task.id
     return task
 
 
 async def synchronous(
-    request: Request, principal: Principal, model: str, capability: str, payload: dict[str, Any]
+    request: Request,
+    principal: Principal,
+    model: str,
+    capability: str,
+    payload: dict[str, Any],
+    *,
+    recording: UploadFile | None = None,
 ) -> dict[str, Any]:
-    if not (await request.app.state.runtime.snapshot()).get("online"):
+    state = request.app.state
+    if not (await state.runtime.snapshot()).get("online"):
         raise DockError("Runtime Worker is offline", "worker_unavailable", 503, error_type="server_error")
-    task = await submitted(request, principal, model, capability, payload)
-    async with request.app.state.sessions() as session:
-        model_row = await session.get(Model, task.model_id)
+    task = await submitted(request, principal, model, capability, payload, recording=recording)
     try:
-        return await request.app.state.runtime.wait(task.id, model_row.timeout_seconds + 10)
+        async with state.sessions() as session:
+            model_row = await session.get(Model, task.model_id)
+        return await state.runtime.wait(task.id, model_row.timeout_seconds + 10)
     except (DockError, asyncio.CancelledError):
-        await cancel_task(request.app.state, task.id)
+        await cancel_task(state, task.id)
         raise
 
 
@@ -306,6 +341,39 @@ async def transcription(
     return Response(result["text"], media_type="text/plain") if response_format == "text" else result
 
 
+class PronunciationForm(StrictInput):
+    model: str
+    reference_text: ReferenceText
+    file: UploadFile
+
+
+@router.post(
+    "/audio/pronunciation",
+    summary="同步评测普通话发音 / Assess Mandarin pronunciation synchronously",
+    description=(
+        "提交模型名、1–32 个汉字和最长 15 秒的单声道或双声道 PCM WAV（8–96 kHz）。"
+        "直接读取评分和声调明细。retry_recommended 为 true 时请重录。\n\n"
+        "Send the model name, 1–32 Han characters and a mono or stereo PCM WAV "
+        "(8–96 kHz, up to 15 seconds). Read scores and tone details directly from the response. "
+        "Ask for a new recording when retry_recommended is true."
+    ),
+    response_model=PronunciationOutput,
+)
+async def pronunciation(
+    request: Request,
+    body: PronunciationForm = Form(media_type="multipart/form-data"),
+    principal: Principal = Depends(authenticate),
+):
+    return await synchronous(
+        request,
+        principal,
+        body.model,
+        "pronunciation",
+        {"reference_text": body.reference_text},
+        recording=body.file,
+    )
+
+
 @router.post(
     "/tasks",
     summary="提交后台推理任务 / Submit a background inference task",
@@ -428,7 +496,7 @@ async def files(
 @router.post(
     "/files",
     summary="上传可复用的输入文件 / Upload a reusable input file",
-    description="将本地图片、音频、视频或文本保存为当前用户的文件资源，供异步 ASR、图片编辑、视频和字幕任务引用。上传本身不发起推理。\n\nStore local image, audio, video or text as an owned file for async ASR, image editing, video or subtitles. Uploading alone does not start inference.\n\n保存返回的 id，填入下一次任务的 file_id、image_file_id 等对应字段；url 用于鉴权预览或下载。\n\nSave the returned id and pass it as file_id, image_file_id or the appropriate task input. The url is for authenticated preview/download.",
+    description="将本地图片、音频、视频或文本保存为当前用户的文件资源，供异步 ASR、发音评测、图片编辑、视频和字幕任务引用。上传本身不发起推理。\n\nStore local image, audio, video or text as an owned file for async ASR, pronunciation assessment, image editing, video or subtitles. Uploading alone does not start inference.\n\n保存返回的 id，填入下一次任务的 file_id、image_file_id 等对应字段；url 用于鉴权预览或下载。\n\nSave the returned id and pass it as file_id, image_file_id or the appropriate task input. The url is for authenticated preview/download.",
     status_code=201,
     response_model=FileOutput,
 )
@@ -500,12 +568,4 @@ async def file_content(file_id: str, request: Request, principal: Principal = De
     status_code=204,
 )
 async def file_delete(file_id: str, request: Request, principal: Principal = Depends(authenticate)):
-    async with request.app.state.sessions() as session:
-        file = await session.get(StoredFile, file_id, with_for_update=True)
-        if not file or file.user_id != principal.user_id or file.expires_at <= time.time():
-            raise DockError("File not found or expired", "not_found", 404)
-        if await file_is_busy(request.app.state, file_id):
-            raise DockError("File is referenced by a pending task", "file_busy", 409)
-        await session.delete(file)
-        await session.commit()
-    await request.app.state.storage.delete(file_id)
+    await delete_file(request.app.state, principal.user_id, file_id)

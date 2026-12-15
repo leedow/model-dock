@@ -45,9 +45,9 @@ Call GET /v1/models with `Authorization: Bearer <Key>`. Use data[].id as model a
 
 ## 4. 按需上传输入，再提交推理 / Upload inputs when needed, then submit inference
 
-纯文本、文生图和 TTS 可直接提交。异步 ASR、图片编辑、视频、字幕先 POST /v1/files，取得 id 后填入对应 *_file_id 或 file_id；同步 ASR 直接在 multipart 中带 file。文件必须属于调用账号且未过期。
+纯文本、文生图和 TTS 可直接提交。异步 ASR 和发音评测、图片编辑、视频、字幕先 POST /v1/files，取得 id 后填入对应 *_file_id 或 file_id；同步 ASR 和发音评测直接在 multipart 中带 file。文件必须属于调用账号且未过期。
 
-Submit text, text-to-image and TTS directly. For async ASR, image editing, video and subtitles, first POST /v1/files and place its id in the relevant *_file_id or file_id. Synchronous ASR sends file directly as multipart. Inputs must be unexpired and owned by the calling account.
+Submit text, text-to-image and TTS directly. For async ASR and pronunciation assessment, image editing, video and subtitles, first POST /v1/files and place its id in the relevant *_file_id or file_id. For synchronous ASR and pronunciation assessment, send the file directly as multipart. Inputs must be unexpired and owned by the calling account.
 
 ## 5. 读取同步结果，或轮询异步任务 / Read a synchronous result or poll an async task
 
@@ -95,7 +95,7 @@ sequenceDiagram
 | 图片 / Images | 文生图：POST /v1/images/generations → 鉴权下载；后台生成：POST /v1/tasks (capability=image) → 轮询 → 下载。图片编辑需先上传图片。<br>Text-to-image: POST /v1/images/generations → authenticated download. Background: POST /v1/tasks (capability=image) → poll → download. Upload an image first for editing. |
 | 语音合成 / Speech | POST /v1/audio/speech → 保存/播放音频二进制；后台合成：POST /v1/tasks (capability=tts) → 轮询 → 下载音频。<br>POST /v1/audio/speech → save/play audio bytes. Background: POST /v1/tasks (capability=tts) → poll → download audio. |
 | 语音识别 / ASR | 同步：POST /v1/audio/transcriptions（带 WAV）；后台：上传 WAV → POST /v1/tasks (capability=asr) → 轮询 → result.text。<br>Synchronous: POST /v1/audio/transcriptions with WAV. Background: upload WAV → POST /v1/tasks (capability=asr) → poll → result.text. |
-| 发音评测 / Pronunciation | 上传 WAV → POST /v1/tasks（capability=pronunciation，含目标汉字）→ 轮询 → 发音与声调评分。<br>Upload WAV → POST /v1/tasks (capability=pronunciation, with reference characters) → poll → pronunciation and tone scores. |
+| 发音评测 / Pronunciation | 同步调用 POST /v1/audio/pronunciation，随 WAV 提交目标汉字，直接读取评分。后台评测先上传 WAV，再提交 POST /v1/tasks（capability=pronunciation）并轮询。<br>POST /v1/audio/pronunciation with the WAV and reference text for a direct score. For background assessment, upload the WAV, POST /v1/tasks (capability=pronunciation) and poll. |
 | 视频 / Video | 上传所需图片/音频/视频 → POST /v1/tasks (capability=video) → 轮询 → 下载视频；operation 与输入须匹配。<br>Upload the required images/audio/video → POST /v1/tasks (capability=video) → poll → download video. Match operation to its required inputs. |
 | 字幕 / Subtitles | 上传音频，准备 text 或上传文本 → POST /v1/tasks (capability=subtitle) → 轮询 → 下载 ASS 字幕。<br>Upload audio, provide text or upload a text file → POST /v1/tasks (capability=subtitle) → poll → download ASS subtitles. |
 
@@ -259,6 +259,16 @@ Convert a PCM WAV file into text, suitable for short clips or independent record
 
 Read text from a JSON response or the body for text output. For background transcription, upload with POST /v1/files, then submit capability=asr.
 
+### POST `/v1/audio/pronunciation` — 同步评测普通话发音 / Assess Mandarin pronunciation synchronously
+
+用 multipart/form-data 一次提交 `model`、`reference_text`（1–32 个汉字）与 `file`（最长 15 秒的 PCM WAV）。参见[同步调用示例](API.md#同步发音评测--synchronous-pronunciation-assessment)。
+
+Send `model`, `reference_text` (1–32 Han characters) and `file` (PCM WAV up to 15 seconds) together as multipart/form-data. See the [synchronous example](API.md#同步发音评测--synchronous-pronunciation-assessment).
+
+直接读取 `score` 和 `words[].syllables`。若 `retry_recommended` 为 true，请根据 `audio_issues` 提示重录。
+
+Read `score` and `words[].syllables` directly. If `retry_recommended` is true, check `audio_issues` and ask for another recording.
+
 ### POST `/v1/tasks` — 提交后台推理任务 / Submit a background inference task
 
 创建可持久化的图片、语音、视频或字幕任务，适合耗时调用或提交后离开页面的场景。需文件输入时先上传；202 表示接收，尚未得到推理结果。
@@ -311,9 +321,9 @@ Save and poll the new id. If inputs expired or parameters must change, upload ag
 
 ### POST `/v1/files` — 上传可复用的输入文件 / Upload a reusable input file
 
-将本地图片、音频、视频或文本保存为当前用户的文件资源，供异步 ASR、图片编辑、视频和字幕任务引用。上传本身不发起推理。
+将本地图片、音频、视频或文本保存为当前用户的文件资源，供异步 ASR、发音评测、图片编辑、视频和字幕任务引用。上传本身不发起推理。
 
-Store local image, audio, video or text as an owned file for async ASR, image editing, video or subtitles. Uploading alone does not start inference.
+Store local image, audio, video or text as an owned file for async ASR, pronunciation assessment, image editing, video or subtitles. Uploading alone does not start inference.
 
 **下一步 / Next:** 保存返回的 id，填入下一次任务的 file_id、image_file_id 等对应字段；url 用于鉴权预览或下载。
 

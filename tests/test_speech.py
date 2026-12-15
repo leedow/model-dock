@@ -21,7 +21,9 @@ from modeldock.adapters.speech import (
 )
 from modeldock.errors import DockError
 from modeldock.schemas import ModelInput
+from modeldock.services import tasks
 from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 
 def wav(samples: int = 1600) -> bytes:
@@ -55,6 +57,8 @@ def engine_process(tmp_path, monkeypatch):
         " if initial['engine']=='kokoro':\n"
         f"  print(json.dumps({{'audio':{base64.b64encode(wav()).decode()!r}}}),flush=True)\n"
         " elif initial['engine']=='pronunciada':\n"
+        "  if p['payload']['reference_text'] == '〇':\n"
+        "   print(json.dumps({'error':'invalid_reference'}),flush=True); continue\n"
         "  assert p['audio_path'] and p['payload']['reference_text'] == '妈'\n"
         "  print(json.dumps({'reference_text':'妈','score':0.9,'retry_recommended':False,"
         "'audio_issues':[],'words':[{'text':'妈','score':0.8,'sounds_score':0.9,'omitted':False,"
@@ -259,8 +263,9 @@ async def test_speech_worker_api_and_owned_inputs(system, engine_process):
     assert (await client.get(result["result"]["files"][0]["url"])).content == wav()
 
 
-async def test_pronunciation_task_scopes_model_and_recording(system, engine_process):
-    admin, app, _ = system
+@pytest.fixture
+async def pronunciation_model(system, engine_process):
+    admin, _, _ = system
     created = await admin.post(
         "/api/v1/models",
         json={
@@ -273,7 +278,125 @@ async def test_pronunciation_task_scopes_model_and_recording(system, engine_proc
         },
     )
     assert created.status_code == 201, created.text
-    model_id = created.json()["id"]
+    return created.json()["id"]
+
+
+async def test_synchronous_pronunciation_returns_scores_and_stores_recording(system, pronunciation_model):
+    admin, app, _ = system
+    path = "/v1/audio/pronunciation"
+    data = {"model": "pronunciada-fixture", "reference_text": "妈"}
+    files = {"file": ("recording.wav", wav(16000), "audio/wav")}
+    key = await admin.post("/api/v1/keys", json={"name": "sync", "model_ids": [pronunciation_model]})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(path, data=data, files=files)).status_code == 401
+        client.headers["Authorization"] = "Bearer " + key.json()["secret"]
+        response = await client.post(path, data=data, files=files)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["score"] == 0.9 and result["reference_text"] == "妈"
+        assert result["retry_recommended"] is False
+        assert result["words"][0]["syllables"][0]["heard_tone"] == 3
+        (task,) = (await client.get("/v1/tasks")).json()["data"]
+        assert task["status"] == "succeeded" and result == task["result"]
+        (recording,) = (await client.get("/v1/files")).json()["data"]
+        assert (await client.get(recording["url"])).content == wav(16000)
+        failed = await client.post(path, data={**data, "reference_text": "〇"}, files=files)
+        assert failed.status_code == 422 and failed.json()["error"]["code"] == "invalid_reference"
+        assert (await client.get("/v1/files")).json()["total"] == 2
+
+
+async def test_sync_pronunciation_rejects_invalid_input_before_inference(
+    system, pronunciation_model, engine_process, monkeypatch
+):
+    client, app, _ = system
+    path = "/v1/audio/pronunciation"
+    data = {"model": "pronunciada-fixture", "reference_text": "妈"}
+    files = {"file": ("recording.wav", wav(), "audio/wav")}
+    for fields in ({"reference_text": "ma1"}, {"reference_text": "妈" * 33}, {"file_id": "unexpected"}):
+        response = await client.post(path, data={**data, **fields}, files=files)
+        assert response.status_code == 422 and response.json()["error"]["code"] == "validation_error"
+    for audio in (b"invalid", wav(240001), wav()[:-1]):
+        response = await client.post(path, data=data, files={"file": ("bad.wav", audio, "audio/wav")})
+        assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_audio"
+    monkeypatch.setattr(app.state.settings, "upload_max_mb", 1)
+    oversized = await client.post(path, data=data, files={"file": ("big.wav", wav(524288), "audio/wav")})
+    assert oversized.status_code == 413 and oversized.json()["error"]["code"] == "file_size"
+
+    async def offline():
+        return {"online": False}
+
+    monkeypatch.setattr(app.state.runtime, "snapshot", offline)
+    unavailable = await client.post(path, data=data, files=files)
+    assert unavailable.status_code == 503 and unavailable.json()["error"]["code"] == "worker_unavailable"
+    assert (await client.get("/v1/files")).json()["total"] == 0
+    assert (await client.get("/v1/tasks")).json()["total"] == 0
+    assert not engine_process
+
+
+@pytest.mark.parametrize("failure", ["redis", "database", "cancel"])
+async def test_sync_pronunciation_discards_unsubmitted_recording(
+    system, pronunciation_model, monkeypatch, failure
+):
+    client, app, _ = system
+    staged = asyncio.Event()
+
+    async def unavailable():
+        raise RedisConnectionError("snapshot unavailable")
+
+    async def interrupted(session, model):
+        await session.flush()
+        if failure == "cancel":
+            staged.set()
+            await asyncio.Event().wait()
+        raise RuntimeError("simulated failure after flushing the recording")
+
+    if failure == "redis":
+        monkeypatch.setattr(app.state.runtime, "snapshot", unavailable)
+    else:
+        monkeypatch.setattr(tasks, "adapter_config", interrupted)
+    request = asyncio.create_task(
+        client.post(
+            "/v1/audio/pronunciation",
+            data={"model": "pronunciada-fixture", "reference_text": "妈"},
+            files={"file": ("recording.wav", wav(), "audio/wav")},
+        )
+    )
+    if failure == "cancel":
+        await asyncio.wait_for(staged.wait(), 5)
+        assert list(app.state.storage.root.iterdir())
+        assert (await client.get("/v1/files")).json()["total"] == 0
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    else:
+        response = await request
+        assert response.status_code == 503 and response.json()["error"]["code"] == "internal_error"
+    assert (await client.get("/v1/tasks")).json()["total"] == 0
+    assert (await client.get("/v1/files")).json()["total"] == 0
+    assert not list(app.state.storage.root.iterdir())
+
+
+async def test_sync_pronunciation_timeout_keeps_submitted_recording(system, pronunciation_model, monkeypatch):
+    client, app, _ = system
+
+    async def timeout(task_id, deadline):
+        raise DockError("Inference deadline exceeded", "timeout", 504)
+
+    monkeypatch.setattr(app.state.runtime, "wait", timeout)
+    response = await client.post(
+        "/v1/audio/pronunciation",
+        data={"model": "pronunciada-fixture", "reference_text": "妈"},
+        files={"file": ("recording.wav", wav(), "audio/wav")},
+    )
+    assert response.status_code == 504 and response.json()["error"]["code"] == "timeout"
+    assert (await client.get("/v1/tasks")).json()["total"] == 1
+    (recording,) = (await client.get("/v1/files")).json()["data"]
+    assert (await client.get(recording["url"])).content == wav()
+
+
+async def test_pronunciation_task_scopes_model_and_recording(system, engine_process, pronunciation_model):
+    admin, app, _ = system
+    model_id = pronunciation_model
     models = (await admin.get("/api/v1/models")).json()["data"]
     chat_id = next(model["id"] for model in models if model["name"] == "mock-chat")
     alice = await admin.post(
@@ -297,6 +420,14 @@ async def test_pronunciation_task_scopes_model_and_recording(system, engine_proc
         bearer = {"Authorization": "Bearer " + key.json()["secret"]}
         before = await client.get("/v1/models", headers=bearer)
         assert [model["id"] for model in before.json()["data"]] == ["mock-chat"]
+        denied = await client.post(
+            "/v1/audio/pronunciation",
+            headers=bearer,
+            data={"model": "pronunciada-fixture", "reference_text": "妈"},
+            files={"file": ("recording.wav", wav(), "audio/wav")},
+        )
+        assert denied.status_code == 404 and denied.json()["error"]["code"] == "model_not_found"
+        assert (await client.get("/v1/files")).json()["total"] == 0
         edited = await client.patch(
             f"/api/v1/keys/{key.json()['id']}", json={"model_ids": [chat_id, model_id, model_id]}
         )

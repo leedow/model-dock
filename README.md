@@ -77,9 +77,9 @@ Speech recognition in the playground supports WAV uploads and live microphone re
 
 Start with the [integration guide](docs/INTEGRATION.md) for the complete call sequence, endpoint purposes and a runnable example. The console Documentation page includes the same six-step flow.
 
-普通话发音评测支持输入汉字和录音，在本地 CPU 返回整体评分和逐音节声调。启用见 [Pronunciada 配置](docs/SPEECH.md#普通话发音评测--mandarin-pronunciation-assessment)，客户端接入见 [MCP 指南](docs/MCP.md)。
+普通话发音评测支持输入汉字和录音，在本地 CPU 返回整体评分和逐音节声调。启用见 [Pronunciada 配置](docs/SPEECH.md#普通话发音评测--mandarin-pronunciation-assessment)，可[同步返回评分](docs/API.md#同步发音评测--synchronous-pronunciation-assessment)，也可通过[异步任务](docs/TASKS.md#普通话发音评测--mandarin-pronunciation)或 [MCP](docs/MCP.md) 调用。
 
-Mandarin pronunciation assessment takes Han text and a recording and returns an overall score and per-syllable tones on local CPU. See [Pronunciada setup](docs/SPEECH.md#普通话发音评测--mandarin-pronunciation-assessment) and the [MCP guide](docs/MCP.md).
+Mandarin pronunciation assessment takes Han text and a recording and returns an overall score and per-syllable tones on local CPU. See [Pronunciada setup](docs/SPEECH.md#普通话发音评测--mandarin-pronunciation-assessment), the [synchronous API](docs/API.md#同步发音评测--synchronous-pronunciation-assessment), [async tasks](docs/TASKS.md#普通话发音评测--mandarin-pronunciation) and the [MCP guide](docs/MCP.md).
 
 
 先在工作台创建只允许所需模型的 API Key，然后将其放入环境变量。

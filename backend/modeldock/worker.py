@@ -482,11 +482,12 @@ class Worker:
         for task in terminal:
             await record_task_log(self.state, task)
         for file in expired_files:
-            if not await file_is_busy(self.state, file.id):
+            async with self.sessions() as session:
+                if await file_is_busy(session, file.id):
+                    continue
                 await self.storage.delete(file.id)
-                async with self.sessions() as session:
-                    await session.execute(delete(StoredFile).where(StoredFile.id == file.id))
-                    await session.commit()
+                await session.execute(delete(StoredFile).where(StoredFile.id == file.id))
+                await session.commit()
         async with self.sessions() as session:
             await session.execute(
                 delete(CallLog).where(CallLog.created_at < now - self.settings.log_retention_days * 86400)

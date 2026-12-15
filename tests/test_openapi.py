@@ -42,5 +42,13 @@ async def test_task_parameter_contract_is_available_to_api_consumers(system):
     assert speech_content["audio/wav"]["schema"]["format"] == "binary"
     transcription = document["paths"]["/v1/audio/transcriptions"]["post"]["responses"]["200"]["content"]
     assert {"application/json", "text/plain"} == set(transcription)
+    assessment = document["paths"]["/v1/audio/pronunciation"]["post"]
+    form = assessment["requestBody"]["content"]["multipart/form-data"]["schema"]
+    fields = schemas[form["$ref"].split("/")[-1]]
+    assert set(fields["required"]) == {"model", "reference_text", "file"}
+    assert fields["properties"]["file"]["format"] == "binary"
+    assert fields["properties"]["reference_text"]["maxLength"] == 32
+    response_schema = assessment["responses"]["200"]["content"]["application/json"]["schema"]
+    assert response_schema["$ref"] == "#/components/schemas/PronunciationOutput"
     download = document["paths"]["/v1/files/{file_id}/content"]["get"]["responses"]["200"]["content"]
     assert download["application/octet-stream"]["schema"]["format"] == "binary"

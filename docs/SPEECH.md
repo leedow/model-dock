@@ -53,9 +53,9 @@ docker compose up -d
 
 In **Models**, add `pronunciada-zh` with capability **Pronunciation assessment**, adapter `local.pronunciada.pronunciation`, device `cpu`, and config `{"model_path":"pronunciation/pronunciada"}`. Enable and grant access after preparation. The Worker loads from its local cache and reports `speech_dependencies_missing` or `model_files_missing` when setup is incomplete. In **Playground → Pronunciation assessment**, enter Han text, record or upload a WAV, and submit the complete clip.
 
-结果显示整体评分、词和声调明细。音频质量不足时提示重录。多音字由 Pronunciada 根据文本选读音，可以用词语提供上下文。评分阈值需要用目标年龄段的录音验证。可通过 [任务 API](TASKS.md#普通话发音评测--mandarin-pronunciation) 或 [MCP](MCP.md) 调用。
+结果显示整体评分、词和声调明细。音频质量不足时提示重录。多音字由 Pronunciada 根据文本选读音，可以用词语提供上下文。评分阈值需要用目标年龄段的录音验证。需要直接拿到评分时，使用[同步 API](API.md#同步发音评测--synchronous-pronunciation-assessment)，一次提交目标汉字和 WAV。后台评测可通过[任务 API](TASKS.md#普通话发音评测--mandarin-pronunciation) 或 [MCP](MCP.md) 调用。
 
-Results contain an overall score with word and tone details. Poor-quality audio prompts another recording. Pronunciada chooses readings from the reference text, so use a word for context if a character has multiple readings. Validate scoring thresholds on recordings from the target age group. Call through the [task API](TASKS.md#普通话发音评测--mandarin-pronunciation) or [MCP](MCP.md).
+Results contain an overall score with word and tone details. Poor-quality audio prompts another recording. Pronunciada chooses readings from the reference text, so use a word for context if a character has multiple readings. Validate scoring thresholds on recordings from the target age group. For a direct response, send the text and WAV together to the [synchronous API](API.md#同步发音评测--synchronous-pronunciation-assessment). For background assessment, use the [task API](TASKS.md#普通话发音评测--mandarin-pronunciation) or [MCP](MCP.md).
 
 ## 后台下载与启用
 

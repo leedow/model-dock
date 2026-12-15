@@ -1,5 +1,6 @@
 import asyncio
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from sqlalchemy import select, update
@@ -8,7 +9,7 @@ from modeldock.adapters import REGISTRY
 from modeldock.entities import CallLog, Model, Outbox, StoredFile, Task, User, uid
 from modeldock.errors import DockError
 from modeldock.security import Principal
-from modeldock.services.files import input_file_ids, validate_audio, validate_pronunciation_audio
+from modeldock.services.files import input_file_ids, staged_file, validate_audio, validate_pronunciation_audio
 from modeldock.services.providers import adapter_config, lock_model
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -40,8 +41,16 @@ async def create_task(
     capability: str,
     payload: dict[str, Any],
     request_id: str,
+    *,
+    recording: tuple[str, bytes] | None = None,
 ) -> Task:
-    async with state.sessions() as session:
+    upload = (
+        staged_file(state, principal.user_id, recording[0], "audio/wav", recording[1])
+        if recording is not None
+        else nullcontext()
+    )
+    # End staging immediately after commit, before closing the session or waiting for inference.
+    async with state.sessions() as session, upload as input_file:
         model = await session.scalar(select(Model).where(Model.name == model_name))
         if model is None or not principal.permits(model.id):
             raise DockError("Model not found or not authorized", "model_not_found", 404, "model")
@@ -50,6 +59,10 @@ async def create_task(
             raise DockError("Model is disabled", "model_disabled", 409)
         if model.capability != capability:
             raise DockError("Model does not support this capability", "unsupported_capability")
+        if input_file is not None:
+            # Publish the recording, task and outbox entry in a single transaction.
+            session.add(input_file)
+            payload = {**payload, "file_id": input_file.id}
         config, _ = await adapter_config(session, model)
         adapter = REGISTRY[model.adapter](config)
         adapter.validate_payload(payload)

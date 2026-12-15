@@ -37,7 +37,7 @@ export const zh = {
     "携带 Authorization: Bearer <Key> 调用 GET /v1/models。用 data[].id 作为 model，并按 capability/operations 选择下表流程。HTTPX 的 base_url 填服务根地址，不能再追加一次 /v1。",
   docGuideInputTitle: "按需上传输入，再提交推理",
   docGuideInput:
-    "纯文本、文生图和 TTS 可直接提交。异步 ASR、图片编辑、视频、字幕先 POST /v1/files，取得 id 后填入对应 *_file_id 或 file_id；同步 ASR 直接在 multipart 中带 file。文件必须属于调用账号且未过期。",
+    "纯文本、文生图和 TTS 可直接提交。异步 ASR 和发音评测、图片编辑、视频、字幕先 POST /v1/files，取得 id 后填入对应 *_file_id 或 file_id；同步 ASR 和发音评测直接在 multipart 中带 file。文件必须属于调用账号且未过期。",
   docGuideWaitTitle: "读取同步结果，或轮询异步任务",
   docGuideWait:
     "同步接口直接读取 JSON、SSE 或音频正文。异步提交得到 202 后保存 task.id，每隔约 2 秒 GET /v1/tasks/{task_id}；只有 status=succeeded 才读取结果，failed/cancelled 则停止等待。设置业务截止时间；429 遵守 Retry-After，轮询同样消耗 Key 的 RPM。",
@@ -56,7 +56,7 @@ export const zh = {
   docGuideAsrFlow:
     "同步：POST /v1/audio/transcriptions（带 WAV）；后台：上传 WAV → POST /v1/tasks (capability=asr) → 轮询 → result.text。",
   docGuidePronunciationFlow:
-    "上传 WAV → POST /v1/tasks（capability=pronunciation，含目标汉字）→ 轮询 → 发音与声调评分。",
+    "同步调用 POST /v1/audio/pronunciation，随 WAV 提交目标汉字，直接读取评分。后台评测先上传 WAV，再提交 POST /v1/tasks（capability=pronunciation）并轮询。",
   docGuideVideoFlow:
     "上传所需图片/音频/视频 → POST /v1/tasks (capability=video) → 轮询 → 下载视频；operation 与输入须匹配。",
   docGuideSubtitleFlow:
@@ -96,6 +96,13 @@ export const zh = {
     "将一个 PCM WAV 文件识别成文字，适合短音频或录音分段识别。直接在 multipart 中提交文件，无需先调用上传接口。",
   docEndpointTranscriptionNext:
     "JSON 响应读取 text，text 格式响应读取正文。需要后台识别时先 POST /v1/files，再提交 capability=asr 的任务。",
+  docEndpointPronunciationTitle: "同步评测普通话发音",
+  docEndpointPronunciationPurpose:
+    "一次提交模型名、目标汉字和录音，直接获取整体评分、逐词评分和逐音节声调，无需单独上传或轮询。",
+  docEndpointPronunciationNext:
+    "先检查 retry_recommended。为 true 时查看 audio_issues 并提示重录，否则读取 score（0–1）和 words[].syllables。",
+  docPronunciation:
+    "使用 multipart/form-data，必填 model、reference_text（1–32 个汉字）和 file（最长 15 秒、8–96 kHz 的单声道或双声道 PCM WAV）。",
   docEndpointTaskCreateTitle: "提交后台推理任务",
   docEndpointTaskCreatePurpose:
     "创建可持久化的图片、语音、视频或字幕任务，适合耗时调用或提交后离开页面的场景。需文件输入时先上传；202 表示接收，尚未得到推理结果。",
@@ -123,7 +130,7 @@ export const zh = {
     "保存返回的新 id 并轮询新任务；输入已过期或需修改参数时，应重新上传并创建任务。远端重试可能再次计费。",
   docEndpointFileUploadTitle: "上传可复用的输入文件",
   docEndpointFileUploadPurpose:
-    "将本地图片、音频、视频或文本保存为当前用户的文件资源，供异步 ASR、图片编辑、视频和字幕任务引用。上传本身不发起推理。",
+    "将本地图片、音频、视频或文本保存为当前用户的文件资源，供异步 ASR、发音评测、图片编辑、视频和字幕任务引用。上传本身不发起推理。",
   docEndpointFileUploadNext:
     "保存返回的 id，填入下一次任务的 file_id、image_file_id 等对应字段；url 用于鉴权预览或下载。",
   docEndpointFileListTitle: "浏览当前用户的文件",
@@ -710,7 +717,7 @@ const en: {
     "Call GET /v1/models with Authorization: Bearer <Key>. Use data[].id as model and choose a flow below by capability/operations. Set HTTPX base_url to the service origin so /v1 is not duplicated.",
   docGuideInputTitle: "Upload inputs when needed, then submit inference",
   docGuideInput:
-    "Submit text, text-to-image and TTS directly. For async ASR, image editing, video and subtitles, first POST /v1/files and place its id in the relevant *_file_id or file_id. Synchronous ASR sends file directly as multipart. Inputs must be unexpired and owned by the calling account.",
+    "Submit text, text-to-image and TTS directly. For async ASR and pronunciation assessment, image editing, video and subtitles, first POST /v1/files and place its id in the relevant *_file_id or file_id. For synchronous ASR and pronunciation assessment, send the file directly as multipart. Inputs must be unexpired and owned by the calling account.",
   docGuideWaitTitle: "Read a synchronous result or poll an async task",
   docGuideWait:
     "Read JSON, SSE or audio directly for synchronous calls. After async HTTP 202, save task.id and GET /v1/tasks/{task_id} about every two seconds. Read results only on succeeded; stop on failed/cancelled. Set an application deadline, honor Retry-After on 429, and budget polling against the key’s RPM.",
@@ -730,7 +737,7 @@ const en: {
   docGuideAsrFlow:
     "Synchronous: POST /v1/audio/transcriptions with WAV. Background: upload WAV → POST /v1/tasks (capability=asr) → poll → result.text.",
   docGuidePronunciationFlow:
-    "Upload WAV → POST /v1/tasks (capability=pronunciation, with reference characters) → poll → pronunciation and tone scores.",
+    "POST /v1/audio/pronunciation with the WAV and reference text for a direct score. For background assessment, upload the WAV, POST /v1/tasks (capability=pronunciation) and poll.",
   docGuideVideoFlow:
     "Upload the required images/audio/video → POST /v1/tasks (capability=video) → poll → download video. Match operation to its required inputs.",
   docGuideSubtitleFlow:
@@ -770,6 +777,13 @@ const en: {
     "Convert a PCM WAV file into text, suitable for short clips or independent recording segments. Submit the file directly as multipart; a separate upload call is unnecessary.",
   docEndpointTranscriptionNext:
     "Read text from a JSON response or the body for text output. For background transcription, upload with POST /v1/files, then submit capability=asr.",
+  docEndpointPronunciationTitle: "Assess Mandarin pronunciation synchronously",
+  docEndpointPronunciationPurpose:
+    "Send the model name, reference text and recording together. Receive overall and word scores and per-syllable tones without a separate upload or polling.",
+  docEndpointPronunciationNext:
+    "Check retry_recommended first. If true, inspect audio_issues and ask for a new recording. Otherwise read score (0–1) and words[].syllables.",
+  docPronunciation:
+    "Send multipart/form-data with model, reference_text (1–32 Han characters) and file (mono or stereo PCM WAV, 8–96 kHz, up to 15 seconds). All three fields are required.",
   docEndpointTaskCreateTitle: "Submit a background inference task",
   docEndpointTaskCreatePurpose:
     "Create a durable image, speech, video or subtitle job for long calls or processing that continues after leaving the page. Upload required input files first. HTTP 202 means accepted, not completed.",
@@ -797,7 +811,7 @@ const en: {
     "Save and poll the new id. If inputs expired or parameters must change, upload again and create a fresh task. Remote retries may incur another charge.",
   docEndpointFileUploadTitle: "Upload a reusable input file",
   docEndpointFileUploadPurpose:
-    "Store local image, audio, video or text as an owned file for async ASR, image editing, video or subtitles. Uploading alone does not start inference.",
+    "Store local image, audio, video or text as an owned file for async ASR, pronunciation assessment, image editing, video or subtitles. Uploading alone does not start inference.",
   docEndpointFileUploadNext:
     "Save the returned id and pass it as file_id, image_file_id or the appropriate task input. The url is for authenticated preview/download.",
   docEndpointFileListTitle: "Browse your files",

@@ -221,6 +221,10 @@ export const endpointDescriptions: Record<
     key: "docEndpointTranscription",
     note: "docTranscription",
   },
+  "post /v1/audio/pronunciation": {
+    key: "docEndpointPronunciation",
+    note: "docPronunciation",
+  },
   "post /v1/tasks": { key: "docEndpointTaskCreate", note: "docSubmit" },
   "get /v1/tasks": { key: "docEndpointTaskList", note: "docTaskList" },
   "get /v1/tasks/{task_id}": { key: "docEndpointTaskGet", note: "docTaskGet" },

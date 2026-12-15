@@ -110,6 +110,7 @@ def create_app(settings: Any = None, sessions: Any = None, redis: Any = None) ->
                 "/v1/images/generations",
                 "/v1/audio/speech",
                 "/v1/audio/transcriptions",
+                "/v1/audio/pronunciation",
                 "/v1/tasks",
             }
         ):

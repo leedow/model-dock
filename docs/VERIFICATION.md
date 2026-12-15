@@ -1,5 +1,25 @@
 # 验证记录
 
+## 2026-12-14 同步评测的录音清理与文件删除
+
+录音元数据、评测任务和 Outbox 在同一事务中提交。验证了 Redis 快照读取失败、录音记录写入后事务异常和提交前取消，均未留下录音或任务。提交后等待超时仍保留录音供重试。文件删除在单连接池下通过，待处理任务仍能阻止删除。
+
+SQLite/fakeredis 全量测试 217 项通过，跳过的两项行锁测试已在专用 PostgreSQL/Redis 的 80 项回归中通过。Ruff、mypy、前端 lint、格式与构建、9 项 Vitest 和 2 项 Playwright 通过。构建仍有包体积提示。开发服务重启后 API 与工作台代理均就绪。测试使用替身引擎，未运行真实模型。
+
+Recording metadata, task and outbox now commit together. A Redis snapshot failure, a transaction failure after flushing the file row and cancellation before submission left no recordings or tasks. A timeout after submission retained the input for retry. File deletion succeeded with a single pooled connection and still protected queued inputs.
+
+The SQLite/fakeredis suite passed 217 tests. Both skipped row-lock tests passed in the 80-test PostgreSQL/Redis run. Ruff, mypy, frontend lint, formatting, build, nine Vitest tests and two Playwright scenarios passed. The existing bundle size warning remains. API and console proxy readiness checks passed after the development restart. Tests used a stand-in speech engine.
+
+## 2026-12-14 同步普通话发音评测
+
+使用替身语音引擎验证 `POST /v1/audio/pronunciation`。同一请求返回评分和逐音节声调，结果与保存的任务一致。覆盖了 Key 授权、汉字校验、录音格式、时长和大小限制、Worker 离线、提交被拒后的文件清理以及原有异步流程。未下载权重，未验证真实模型评分质量。
+
+临时 SQLite/fakeredis 上 212 项通过，2 项 PostgreSQL 行锁测试跳过。专用 PostgreSQL/Redis 上语音、OpenAPI 和系统测试 34 项通过。Ruff 检查和格式、mypy、前端 lint、9 项 Vitest、构建和格式检查通过。Playwright 文档与录音评测 7 项通过。前端构建仍有包体积提示。
+
+The synchronous endpoint returned the same scores and syllable tones as the stored task. A stand-in speech engine exercised API key permissions, text and WAV validation, upload limits, Worker availability, rejected upload cleanup and the existing asynchronous flow. No weights were downloaded. Real model scoring quality was outside this verification.
+
+The SQLite/fakeredis suite passed 212 tests and skipped two PostgreSQL row-lock tests. All 34 speech, OpenAPI and system tests passed on isolated PostgreSQL and Redis instances. Ruff, mypy, frontend lint and formatting, nine Vitest tests, the production build and seven Playwright checks passed. The existing bundle size warning remains.
+
 ## 2026-12-11 工作台顶栏并入侧栏
 
 桌面工作台从当前页面标题开始，语言、主题和账户入口集中在侧栏底部。移动端通过「导航菜单」抽屉访问相同控件。抽屉支持用 Escape 关闭并将焦点还给菜单按钮，选中导航项后自动关闭。

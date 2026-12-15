@@ -1,15 +1,20 @@
 import asyncio
 import contextlib
 import io
+import logging
 import time
 import wave
+from collections.abc import AsyncIterator
 from pathlib import Path, PurePath
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modeldock.entities import StoredFile, Task, uid
 from modeldock.errors import DockError
+
+logger = logging.getLogger("modeldock.files")
 
 
 def public_file(file: StoredFile) -> dict[str, Any]:
@@ -25,14 +30,16 @@ def public_file(file: StoredFile) -> dict[str, Any]:
     }
 
 
-async def save_file(
+@contextlib.asynccontextmanager
+async def staged_file(
     state: Any,
     user_id: str,
     filename: str,
     media_type: str,
     content: bytes | Path,
     task_id: str | None = None,
-) -> StoredFile:
+) -> AsyncIterator[StoredFile]:
+    """Write the bytes and let the caller commit the file row with its other changes."""
     size = content.stat().st_size if isinstance(content, Path) else len(content)
     if not size or size > state.settings.upload_max_mb * 1024 * 1024:
         raise DockError("File is empty or exceeds upload size limit", "file_size", 413)
@@ -53,14 +60,31 @@ async def save_file(
     )
     try:
         await asyncio.shield(operation)
-        async with state.sessions() as session:
-            session.add(file)
-            await session.commit()
+        yield file
     except BaseException:
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception, asyncio.CancelledError):
             await operation
-        await state.storage.delete(file.id)
+        try:
+            await asyncio.shield(state.storage.delete(file.id))
+        except Exception:
+            logger.warning("staged_file_cleanup_failed", exc_info=True)
         raise
+
+
+async def save_file(
+    state: Any,
+    user_id: str,
+    filename: str,
+    media_type: str,
+    content: bytes | Path,
+    task_id: str | None = None,
+) -> StoredFile:
+    async with (
+        state.sessions() as session,
+        staged_file(state, user_id, filename, media_type, content, task_id) as file,
+    ):
+        session.add(file)
+        await session.commit()
     return file
 
 
@@ -72,14 +96,25 @@ async def owned_file(state: Any, user_id: str, file_id: str) -> StoredFile:
         return file
 
 
-async def file_is_busy(state: Any, file_id: str) -> bool:
+async def delete_file(state: Any, user_id: str, file_id: str) -> None:
     async with state.sessions() as session:
-        tasks = await session.scalars(select(Task).where(Task.status.in_(["queued", "running"])))
-        return any(
-            file_id in input_file_ids(task.payload)
-            or any(f.get("id") == file_id for f in (task.result or {}).get("files", []))
-            for task in tasks
-        )
+        file = await session.get(StoredFile, file_id, with_for_update=True)
+        if not file or file.user_id != user_id or file.expires_at <= time.time():
+            raise DockError("File not found or expired", "not_found", 404)
+        if await file_is_busy(session, file_id):
+            raise DockError("File is referenced by a pending task", "file_busy", 409)
+        await session.delete(file)
+        await session.commit()
+    await state.storage.delete(file_id)
+
+
+async def file_is_busy(session: AsyncSession, file_id: str) -> bool:
+    tasks = await session.scalars(select(Task).where(Task.status.in_(["queued", "running"])))
+    return any(
+        file_id in input_file_ids(task.payload)
+        or any(f.get("id") == file_id for f in (task.result or {}).get("files", []))
+        for task in tasks
+    )
 
 
 def validate_audio(content: bytes) -> None:

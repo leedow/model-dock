@@ -35,6 +35,7 @@ class RedisRuntimeClient:
                         "cancelled": 409,
                         "model_disabled": 409,
                         "unsupported_capability": 400,
+                        "invalid_reference": 422,
                         "context_length_exceeded": 400,
                     }.get(error["code"], 503)
                     raise DockError(

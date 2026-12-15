@@ -11,6 +11,7 @@ from modeldock.infrastructure.runtime import LEASE_KEY
 from modeldock.worker import Worker
 from openai import AsyncOpenAI
 from sqlalchemy import update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 async def test_openai_sdk_and_stream(system):
@@ -401,6 +402,21 @@ async def test_redis_reconnect_and_idle_eviction(system):
     assert response.status_code == 200, response.text
     assert chat_id not in worker.adapters
     assert sum(m.memory_mb for m in worker.models.values()) <= 6500
+
+
+async def test_delete_file_with_one_database_connection(system, monkeypatch):
+    client, app, _ = system
+    engine = create_async_engine(app.state.settings.database_url, pool_size=1, max_overflow=0, pool_timeout=1)
+    try:
+        monkeypatch.setattr(app.state, "sessions", async_sessionmaker(engine, expire_on_commit=False))
+        uploaded = await client.post("/v1/files", files={"file": ("input.txt", b"example", "text/plain")})
+        assert uploaded.status_code == 201
+        file_id = uploaded.json()["id"]
+        assert (await client.delete(f"/v1/files/{file_id}")).status_code == 204
+        assert not app.state.storage.path(file_id).exists()
+        assert (await client.get(f"/v1/files/{file_id}")).status_code == 404
+    finally:
+        await engine.dispose()
 
 
 async def test_pending_audio_protects_file_until_cancelled(system):
