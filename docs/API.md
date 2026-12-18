@@ -11,6 +11,16 @@ AI entry points: `/llms.txt` (index), `/llms-full.txt` (full context), and `/ai-
 Read the [application integration guide](INTEGRATION.md) for preparation, keys, discovery, inputs, sync/async selection and result consumption. It explains the purpose and next step for every business endpoint and includes a runnable upload/transcription example. This page provides field and protocol details.
 
 
+## 本地模型加载策略 / Local model load policies
+
+管理员通过登录会话和 CSRF 设置策略。业务 Key 不能调用管理接口。使用 `GET /api/v1/adapters` 的 `supports_load_policy` 判断是否支持。向 `POST /api/v1/models` 或 `PUT /api/v1/models/{id}` 提交完整配置时，顶层 `load_policy` 可选 `on_demand`、`preload`、`resident`。省略时新建默认按需，更新保留现值。非本地引擎只能使用按需策略。
+
+`GET /api/v1/models` 返回 `load_policy`、`state`、`load_retry_count`（已开始的重试次数）、`next_load_retry_at`（Unix 秒或 null）和 `last_error`。对启用中的驻留模型调用 `POST /api/v1/models/{id}/unload` 返回 409 `resident_requires_disable`。请先调用 `disable`，等待自动卸载。手动重试使用 `load`。控制操作返回 202 后按状态确认结果。非法策略值返回 422，适配器不支持返回 400 `unsupported_load_policy`。
+
+业务请求沿用现有端点。加载中的请求在各自的任务时限内等待。按需加载或预加载失败时，同轮排队请求共享失败结果，失败后提交的新请求可以重新触发加载。驻留模型自动恢复后，`load_retry_count` 会保留到引擎持续健康 60 秒。驻留模型退避期间返回 `model_retry_pending`，停止恢复后返回 `model_load_failed`。同步调用对应 HTTP 503，任务超时为 504。
+
+Administrators use a web session and CSRF token. Read `supports_load_policy` in adapter descriptors. Model creation defaults to `on_demand` and updates preserve an omitted policy. Supported local engines also accept `preload` and `resident`. Poll the model state after a control request. Disable a resident model to unload it. Loading consumes the existing task deadline. Queued callers share the failure of an on-demand load or preload. A later request can start a new attempt. After automatic recovery, a resident model retains its retry count until the engine has remained healthy for 60 seconds. Synchronous requests receive HTTP 503 during recovery backoff or after retries stop, and 504 on timeout.
+
 ## 本地模型与主模型下载 / Local models and downloads
 
 语音接口包括 `/v1/audio/transcriptions`、`/v1/audio/speech`、`/v1/audio/pronunciation` 和 `/v1/tasks`。配置示例由 `/api/v1/adapters` 返回。`local_speech=true` 表示本地语音引擎，`supports_cuda=true` 的适配器还可配置 `cuda:N`。CUDA 需正数 `memory_mb` 且 Worker 显式启用 GPU。PCM WAV、格式、音色和安装见 [语音指南](SPEECH.md)。真实语音返回 `mock=false`。

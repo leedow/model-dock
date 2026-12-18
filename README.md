@@ -38,7 +38,11 @@ docker compose up --build -d
 
 迁移服务会幂等初始化管理员与 `mock-chat`、`mock-image`、`mock-tts`、`mock-asr` 四个模型。普通用户由管理员在工作台创建并授予模型访问权限。
 
-首次登录后：**模型管理 → 在线测试 → API Key → 接入文档**。模型默认启用但未加载，首次调用自动加载，默认空闲 10 分钟卸载。在线测试使用登录会话；业务系统使用 Bearer API Key。
+首次登录后：**模型管理 → 在线测试 → API Key → 接入文档**。默认 Mock 模型已启用，首次调用时加载，空闲 10 分钟后卸载。在线测试使用登录会话；业务系统使用 Bearer API Key。
+
+在 **模型管理 → 添加模型或编辑 → 加载策略** 中为本地语音和文本模型选择按需加载、启动预加载或永久驻留。已有模型升级后保持按需加载。驻留模型会一直占用资源，先停用才能卸载。操作与故障恢复见[运维指南](docs/OPERATIONS.md#load-policy)。
+
+Under **Models → Add model or Edit → Load policy**, choose On demand, Preload at startup or Keep resident for a local speech or text model. Existing models remain on demand. Disable a resident model to release its resources. See [operations](docs/OPERATIONS.md#load-policy).
 
 默认仅绑定 `127.0.0.1:8000`。需供其他机器访问时设置 `MODELDock_BIND_HOST=0.0.0.0`，按环境配置反向代理和 HTTPS；HTTPS 环境应设置 `MODELDock_SECURE_COOKIE=true`。
 

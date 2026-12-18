@@ -8,6 +8,7 @@ from modeldock.adapters.base import BaseAdapter, InferenceResult
 from modeldock.adapters.cosyvoice import CosyVoiceAdapter
 from modeldock.adapters.mock import MockTTSAdapter
 from modeldock.adapters.speech import KokoroAdapter, PronunciadaAdapter, SenseVoiceAdapter
+from modeldock.errors import DockError
 from modeldock.schemas import PronunciationOutput
 from modeldock.services.model_downloads import CATALOG, DownloadManager
 
@@ -43,6 +44,11 @@ def install() -> None:
         capability = "asr"
         config_model = SenseVoiceAdapter.config_model
         local_speech = True
+
+        async def load(self):
+            if self.config.model_path == "missing-test-model":
+                raise DockError("Missing fixture files", "model_files_missing", 503)
+            await super().load()
 
         async def infer(self, payload):
             return InferenceResult({"text": "Browser speech fixture transcript", "mock": False})

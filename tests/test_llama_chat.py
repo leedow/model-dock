@@ -314,3 +314,25 @@ def test_local_text_rejects_virtual_device_concurrency_and_invalid_paths():
     for path in ("/tmp/weights", "chat/../weights", "chat\\weights"):
         with pytest.raises(ValidationError):
             LlamaChatAdapter({**preset.config, "model_path": path})
+
+
+@pytest.mark.usefixtures("download_hub")
+async def test_resident_text_engine_recovers_without_next_request(system, gpu_worker):
+    client, _, _ = system
+    model = await registered(client, "qwen3.5-4b")
+    body = {key: model[key] for key in ("name", "adapter", "capability", "config", "device", "memory_mb")}
+    key = model["id"]
+    result = await client.put(
+        f"/api/v1/models/{key}", json={**body, "enabled": True, "load_policy": "resident"}
+    )
+    assert result.status_code == 200
+    async with asyncio.timeout(5):
+        while key not in gpu_worker.adapters:
+            await asyncio.sleep(0.02)
+        old = gpu_worker.adapters[key].process
+        old.kill()
+        await old.wait()
+        await gpu_worker.maintain_models()
+        while key not in gpu_worker.adapters or gpu_worker.adapters[key].process is old:
+            await asyncio.sleep(0.02)
+    assert await gpu_worker.adapters[key].health()

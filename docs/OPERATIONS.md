@@ -70,6 +70,28 @@ docker compose up -d worker api
 
 数据库保存任务和授权，文件卷保存内容，两者均需备份。Redis 不作为唯一任务源；重启会从数据库恢复 queued。备份可能包含任务输入与用户密码摘要，按业务要求保护备份文件。
 
+<a id="load-policy"></a>
+
+## 加载策略 / Load policies
+
+在模型管理页添加或编辑 Worker 直接运行的本地语音或文本模型。编辑前等待任务完成并卸载模型。下载后创建的配置仍为停用，已有模型升级后保持按需加载。
+
+| 策略 / Policy | 触发加载 | 释放资源 |
+|---|---|---|
+| 按需加载 / On demand | 首次请求或手动加载 | 空闲超时、手动卸载或资源回收 |
+| 启动预加载 / Preload at startup | Worker 启动、首次启用、重新启用或切换到此策略且已启用 | 与按需相同。释放后等下一次调用 |
+| 永久驻留 / Keep resident | 启动或启用时自动加载 | 先停用，等待在途推理结束后自动卸载 |
+
+驻留期间忽略空闲超时，切换策略时恢复原值。驻留实例不会因为空闲或其他模型申请显存被回收。如果同设备上可回收的显存仍不足，新加载返回 `resource_exhausted`。CPU 模型也会持续占用内存。主机故障、进程退出和 Worker 重启仍可能导致重新加载。
+
+驻留引擎首次退出时立即尝试恢复。首次加载失败、恢复失败或恢复后 60 秒内再次退出，都会进入同一轮退避，依次等待 10、30、60 秒，最多再试 3 次。自动恢复后，Worker 确认引擎持续健康 60 秒才清零重试次数。取消推理引起的进程关闭不消耗崩溃重试次数。文件或依赖缺失等错误需人工修复。重试耗尽后，重启 Worker 不会重置错误。查看模型卡片或详情，修复后点「重试」或停用再启用。启动预加载失败可手动重试，或等待下一次请求。服务就绪与单个模型就绪分开显示。
+
+升级到 `9ec78d2cab41` 前，停接新请求、排空任务、停止 API 和 Worker，并按上文备份。执行 `alembic upgrade head` 和 `alembic check`，再启动匹配版本的单 Worker 和 API。只回退 Worker 所有权字段时，可在停机后降级到 `e61fa3b20d94` 并使用对应旧版本。若需回退全部加载策略，先保存新策略并再次排空和停机，使用新版迁移文件执行 `alembic downgrade d1935b8012af`，再切换旧版本。回退会删除加载策略及重试信息。
+
+On demand loads on first use. Preload at startup also runs when enabled or switched to this policy while enabled. Both release idle models. Keep resident protects against idle and capacity eviction. Disable it to drain and unload. Hosts still need enough RAM and VRAM. The first engine exit triggers immediate recovery. Failed starts and exits within 60 seconds of recovery share a limit of three retries after 10, 30 and 60 seconds. The Worker clears the count once the recovered engine has remained healthy for 60 seconds. Stopping an engine to cancel inference does not consume a crash retry. Missing files or dependencies require intervention. Fix the cause and retry manually after exhaustion. Restarting the Worker preserves exhausted retries.
+
+Drain, stop and back up before migration. Upgrade and check the schema before starting a matching Worker and API. To revert only the runtime owner column, stop both processes, downgrade to `e61fa3b20d94` and use the matching binaries. To roll back all load policy changes, save policy settings first, drain and stop both processes, downgrade to `d1935b8012af` and restore the preceding binaries. Downgrade removes policy and retry fields.
+
 ## 故障排查
 
 - **首次启动失败**：检查 ADMIN_PASSWORD 至少 12 字符；检查 migrate 日志，不要靠删除卷解决迁移错误。

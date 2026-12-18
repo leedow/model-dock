@@ -1,5 +1,16 @@
 # 验证记录
 
+## 2026-12-15 本地模型加载策略 / Local model load policies
+
+- Ruff 检查和格式检查、mypy、前端 lint、格式检查、9 项 Vitest 和构建通过。UI 依赖分块仍有体积提示。
+- 后端全量回归在临时 SQLite 和 fakeredis 上通过 250 项，跳过 2 项 PostgreSQL 行锁测试。独立 PostgreSQL 18 和 Redis 7 上 252 项全部通过。后续文档、OpenAPI、加载策略与本地文本复测 33 项通过。隔离 PostgreSQL 上演练空库升级、旧记录回填、降级再升级及 Alembic check。旧记录的 4321 秒空闲值保留。
+- Playwright 使用隔离测试入口和离线引擎夹具，31 项通过，包含策略回显、驻留保护、停用再启用、键盘重试、普通用户只读和中英文切换。运行时的两次加载错误来自专门的缺失文件用例。
+- 用可控时钟模拟即时失败，在第 0、10、40、100 秒共尝试 4 次，验证上限、退避期间的排队请求、重启与手动恢复。模拟显存验证驻留保护，使用独立进程夹具验证语音和本地文本引擎退出后自动恢复。
+- 隔离进程使用已有 Kokoro 与 SenseVoice CPU 权重，通过进程内 HTTP 客户端对同一段 5 秒中文 WAV 进行单次对照。将 Worker 的上次使用时间回拨 601 秒并执行巡检。驻留复用进程，耗时 341 毫秒。预加载与按需均重建进程，分别为 5048 和 5089 毫秒。这是模拟空闲后的样本，未实际等待 10 分钟，不代表稳定时延。
+- 本地开发部署在备份后迁移至 `e61fa3b20d94`。模型配置校验值与用户、Key、授权、任务和文件计数保持一致。重启后验证两个 Web 入口、单 Worker、就绪检查、OpenAPI 和策略选择器。未验证物理 GPU 抢占、真实大语言模型推理或整套 Docker 应用部署。未下载权重或调用付费服务。
+
+Static checks, the web build, nine Vitest tests and 31 browser tests passed. SQLite with fakeredis passed 250 tests and skipped two PostgreSQL locking checks. All 252 passed on disposable PostgreSQL and Redis. Migration and rollback checks passed. Simulated failures produced attempts at 0, 10, 40 and 100 seconds. A CPU SenseVoice test advanced the idle clock by 601 seconds. Only the resident policy reused its engine. These single samples do not predict latency. Both local web entry points and the single Worker were verified after migration. Physical GPU behavior, real text inference and full Docker application deployment remain unverified.
+
 ## 2026-12-15 Worker 调度与恢复修复 / Worker scheduling and recovery fixes
 
 新增 7 个回归用例，覆盖领取事务超时回滚、Redis 首批 100 条通知之外的实时任务、501 条积压任务跨批恢复、重新启用后的过期排空命令、105 条过期任务补写日志、CUDA 探测与预留重叠、模型加载事务回滚期间的取消。使用独立 Redis 额外重复 20 次流式传输中断，任务均进入 cancelled。

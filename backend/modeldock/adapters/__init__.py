@@ -77,6 +77,10 @@ def validate_adapter(name: str, capability: str, config: dict[str, Any], enabled
             raise DockError("Invalid workflow operation or provider configuration", "invalid_adapter")
 
 
+def supports_load_policy(name: str) -> bool:
+    return name == LLAMA_CHAT_ADAPTER or bool(getattr(REGISTRY.get(name), "local_speech", False))
+
+
 def descriptors() -> list[dict[str, Any]]:
     return [
         {
@@ -84,6 +88,7 @@ def descriptors() -> list[dict[str, Any]]:
             **adapter_descriptions(name),
             "capability": cls.capability,
             "implemented": True,
+            "supports_load_policy": supports_load_policy(name),
             "remote": getattr(cls, "remote", False),
             "local_speech": getattr(cls, "local_speech", False),
             "supports_cuda": getattr(cls, "supports_cuda", getattr(cls, "local_speech", False)),
@@ -99,6 +104,7 @@ def descriptors() -> list[dict[str, Any]]:
             **adapter_descriptions(name),
             "capability": None,
             "implemented": False,
+            "supports_load_policy": False,
         }
         for name in ("template.local", "template.remote")
     ]

@@ -59,6 +59,7 @@ class ModelInput(StrictInput):
     memory_mb: int = Field(default=1024, ge=0, le=1048576)
     concurrency: int = Field(default=1, ge=1, le=32)
     timeout_seconds: int = Field(default=120, ge=1, le=3600)
+    load_policy: Literal["on_demand", "preload", "resident"] = "on_demand"
     idle_seconds: int = Field(default=600, ge=1, le=86400)
 
     @model_validator(mode="after")

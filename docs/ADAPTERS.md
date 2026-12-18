@@ -80,9 +80,9 @@ curl http://localhost:8000/v1/chat/completions \
   -d '{"model":"local-qwen3.5-4b","messages":[{"role":"user","content":"你好"}],"stream":true}'
 ```
 
-独立运行 Worker 时可用 `MODELDock_LLAMA_SERVER_PATH` 指定兼容的本机可执行文件。手动创建 `local.llama_cpp.chat` 时，`model_path` 是模型根目录下的相对目录，`checkpoint` 是其中的 `.gguf` 文件名。该 Adapter 也可显式选择 CPU。首次请求可在 Worker 尚未加载模型时提交。引擎仅通过私有 Unix socket 服务 Worker。取消、超时或卸载会回收引擎进程。空闲引擎退出后，Worker 巡检释放显存预留并将模型标记为未加载，管理员可以重新加载。
+独立运行 Worker 时可用 `MODELDock_LLAMA_SERVER_PATH` 指定兼容的本机可执行文件。手动创建 `local.llama_cpp.chat` 时，`model_path` 是模型根目录下的相对目录，`checkpoint` 是其中的 `.gguf` 文件名。该 Adapter 也可显式选择 CPU。首次请求可在 Worker 尚未加载模型时提交。引擎仅通过私有 Unix socket 服务 Worker。取消、超时或卸载会回收引擎进程。空闲引擎退出后，Worker 巡检释放显存预留。驻留模型会尝试自动恢复，其他模型可手动或按需重新加载。
 
-For a standalone Worker, point `MODELDock_LLAMA_SERVER_PATH` at a compatible executable. For a manually created `local.llama_cpp.chat` model, set `model_path` to a directory relative to the models root and `checkpoint` to the `.gguf` filename within it. CPU is also an explicit device choice. The first request can trigger model loading. The engine serves the Worker over a private Unix socket. Cancellation, timeout and unload stop the process. If an idle engine exits, the Worker releases its VRAM reservation and marks the model unloaded so an administrator can load it again.
+For a standalone Worker, point `MODELDock_LLAMA_SERVER_PATH` at a compatible executable. For a manually created `local.llama_cpp.chat` model, set `model_path` to a directory relative to the models root and `checkpoint` to the `.gguf` filename within it. CPU is also an explicit device choice. The first request can trigger model loading. The engine serves the Worker over a private Unix socket. Cancellation, timeout and unload stop the process. If an idle engine exits, the Worker releases its VRAM reservation and attempts recovery for resident models. Other models can reload manually or on demand.
 
 ## 远程转发
 

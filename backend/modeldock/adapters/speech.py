@@ -95,6 +95,8 @@ class LocalSpeechAdapter(BaseAdapter):
         self.process: asyncio.subprocess.Process | None = None
         # Set by the Worker from Model.device, never from the engine config.
         self.device = "cpu"
+        self.worker_managed = False
+        self.interrupted = False
         # A model process has one active call. Cancelling it cannot kill another inference.
         self.lock = asyncio.Lock()
 
@@ -138,6 +140,7 @@ class LocalSpeechAdapter(BaseAdapter):
         return result
 
     async def _start(self) -> None:
+        self.interrupted = False
         root = get_settings().models_dir.resolve()
         path = (root / self.config.model_path).resolve()
         if not path.is_relative_to(root) or not path.is_dir():
@@ -241,9 +244,11 @@ class LocalSpeechAdapter(BaseAdapter):
             request["audio_path"] = str(file.path.resolve())
         async with self.lock:
             try:
-                # A cancelled/timed-out call discards this process; the next call reloads safely.
+                # Worker-owned engines must go through the shared recovery budget.
                 if not await self.health():
                     await self._stop()
+                    if self.worker_managed:
+                        raise DockError("Speech engine stopped", "speech_engine_error", 503)
                     await self._start()
                 assert self.process and self.process.stdin
                 self.process.stdin.write((json.dumps(request) + "\n").encode())
@@ -271,7 +276,8 @@ class LocalSpeechAdapter(BaseAdapter):
                     raise DockError("Speech output exceeds limit", "invalid_output", 502)
                 validate_audio(content)
                 return InferenceResult({"mock": False}, [Artifact("speech.wav", "audio/wav", content)])
-            except BaseException:
+            except BaseException as exc:
+                self.interrupted = isinstance(exc, asyncio.CancelledError)
                 await self._stop()
                 raise
 

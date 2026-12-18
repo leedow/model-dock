@@ -62,6 +62,36 @@ function parseAdapterConfig(
   }
 }
 
+function LoadFailure({ model }: { model: Model }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(Date.now);
+  const retryAt = model.next_load_retry_at;
+  const admin = useAuth().user?.role === "admin";
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [retryAt]);
+  if (model.state !== "error") return null;
+  return (
+    <Alert
+      type="warning"
+      showIcon
+      message={model.last_error || t("error")}
+      description={
+        retryAt
+          ? t("loadBackoff", {
+              seconds: Math.max(0, Math.ceil(retryAt - now / 1000)),
+              attempt: model.load_retry_count + 1,
+            })
+          : model.load_policy === "resident"
+            ? t(admin ? "loadStopped" : "loadContactAdmin")
+            : undefined
+      }
+    />
+  );
+}
+
 export function ModelsPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -79,6 +109,7 @@ export function ModelsPage() {
     implemented: boolean;
     remote: boolean;
     local_speech: boolean;
+    supports_load_policy?: boolean;
     supports_cuda?: boolean;
     config_schema: Record<string, unknown>;
     config_example: Record<string, unknown>;
@@ -88,7 +119,10 @@ export function ModelsPage() {
     [page, setPage] = useState(1),
     [open, setOpen] = useState(false),
     [editing, setEditing] = useState<Model | null>(null),
-    [detail, setDetail] = useState<Model | null>(null);
+    [selectedDetail, setDetail] = useState<Model | null>(null);
+  const detail =
+    query.data?.data.find((model) => model.id === selectedDetail?.id) ??
+    selectedDetail;
   const [form] = Form.useForm();
   const overview = useQuery<Overview>({
     queryKey: ["overview"],
@@ -105,6 +139,10 @@ export function ModelsPage() {
   const pronunciationConfig = pronunciation
     ? parseAdapterConfig(configText)
     : null;
+  const policy = Form.useWatch("load_policy", form) || "on_demand";
+  const supportsPolicy = (model: Model) =>
+    adapters.data?.data.find((a) => a.name === model.adapter)
+      ?.supports_load_policy;
   const selectedDevice = Form.useWatch("device", form) || "cpu";
   const descriptor = adapters.data?.data.find(
     (a) => a.name === selectedAdapter,
@@ -144,6 +182,7 @@ export function ModelsPage() {
             memory_mb: 1024,
             concurrency: 1,
             timeout_seconds: 120,
+            load_policy: "on_demand",
             idle_seconds: 600,
             config:
               '{\n  "delay_ms": 80,\n  "load_delay_ms": 150,\n  "fail": false\n}',
@@ -181,6 +220,12 @@ export function ModelsPage() {
         editing ? "/api/v1/models/" + editing.id : "/api/v1/models",
         json(editing ? "PUT" : "POST", {
           ...fields,
+          ...(descriptor &&
+            "supports_load_policy" in descriptor && {
+              load_policy: descriptor.supports_load_policy
+                ? values.load_policy
+                : "on_demand",
+            }),
           provider_connection_id: provider_connection_id || null,
           config,
         }),
@@ -308,6 +353,15 @@ export function ModelsPage() {
                       .slice((currentPage - 1) * 12, currentPage * 12)
                       .map((m) => {
                         const source = modelSource(m);
+                        const protectedModel =
+                          m.enabled && m.load_policy === "resident";
+                        const blocked = protectedModel && m.state === "ready";
+                        const actionLabel =
+                          m.state === "ready"
+                            ? "unload"
+                            : m.state === "error"
+                              ? "retry"
+                              : "load";
                         return (
                           <article key={m.id} aria-label={m.name}>
                             <Card className="model-card">
@@ -349,6 +403,18 @@ export function ModelsPage() {
                                 >
                                   {t(source)}
                                 </Tag>
+                                {supportsPolicy(m) && (
+                                  <Tag
+                                    bordered={false}
+                                    color={
+                                      m.load_policy === "resident"
+                                        ? "purple"
+                                        : undefined
+                                    }
+                                  >
+                                    {t("policy_" + m.load_policy)}
+                                  </Tag>
+                                )}
                               </div>
                               <div className="model-card-state">
                                 <Status value={m.state} />
@@ -356,6 +422,7 @@ export function ModelsPage() {
                                   {t(m.enabled ? "enabled" : "disabled")}
                                 </span>
                               </div>
+                              <LoadFailure model={m} />
                               <p className="model-card-description">
                                 {m.description || t("modelDescriptionEmpty")}
                               </p>
@@ -388,35 +455,41 @@ export function ModelsPage() {
                                         onClick={() => showForm(m)}
                                       />
                                     </Tooltip>
-                                    <Button
-                                      aria-label={t(
-                                        m.state === "ready" ? "unload" : "load",
-                                      )}
-                                      loading={
-                                        action.isPending &&
-                                        action.variables?.id === m.id
-                                      }
-                                      disabled={
-                                        !m.enabled ||
-                                        m.active > 0 ||
-                                        ["loading", "unloading"].includes(
-                                          m.state,
-                                        )
-                                      }
-                                      onClick={() =>
-                                        action.mutate({
-                                          id: m.id,
-                                          action:
-                                            m.state === "ready"
-                                              ? "unload"
-                                              : "load",
-                                        })
+                                    <Tooltip
+                                      title={
+                                        blocked
+                                          ? t("residentDisable")
+                                          : undefined
                                       }
                                     >
-                                      {t(
-                                        m.state === "ready" ? "unload" : "load",
-                                      )}
-                                    </Button>
+                                      <Button
+                                        aria-label={t(actionLabel)}
+                                        loading={
+                                          action.isPending &&
+                                          action.variables?.id === m.id
+                                        }
+                                        disabled={
+                                          blocked ||
+                                          !!m.next_load_retry_at ||
+                                          !m.enabled ||
+                                          m.active > 0 ||
+                                          ["loading", "unloading"].includes(
+                                            m.state,
+                                          )
+                                        }
+                                        onClick={() =>
+                                          action.mutate({
+                                            id: m.id,
+                                            action:
+                                              m.state === "ready"
+                                                ? "unload"
+                                                : "load",
+                                          })
+                                        }
+                                      >
+                                        {t(actionLabel)}
+                                      </Button>
+                                    </Tooltip>
                                     <Tooltip
                                       title={t(
                                         m.enabled ? "disable" : "enable",
@@ -435,6 +508,10 @@ export function ModelsPage() {
                                       >
                                         <Button
                                           type="text"
+                                          disabled={
+                                            action.isPending &&
+                                            action.variables?.id === m.id
+                                          }
                                           danger={m.enabled}
                                           icon={
                                             <PoweroffOutlined aria-hidden="true" />
@@ -546,6 +623,7 @@ export function ModelsPage() {
                       (c) => c.id === id,
                     );
                     form.setFieldsValue({
+                      load_policy: "on_demand",
                       adapter:
                         connection?.provider === "anthropic"
                           ? "anthropic.chat"
@@ -619,6 +697,7 @@ export function ModelsPage() {
                   form.setFieldsValue({
                     provider_connection_id: null,
                     adapter: name,
+                    load_policy: "on_demand",
                     config: JSON.stringify(
                       descriptor?.config_example || {},
                       null,
@@ -665,6 +744,7 @@ export function ModelsPage() {
                       2,
                     ),
                     enabled: false,
+                    load_policy: "on_demand",
                     device: startsOnCpu ? "cpu" : "virtual:0",
                     memory_mb: startsOnCpu ? 0 : 1024,
                     ...(value === "local.llama_cpp.chat" && { concurrency: 1 }),
@@ -688,6 +768,20 @@ export function ModelsPage() {
               message={t("notImplementedHint")}
               style={{ marginBottom: 16 }}
             />
+          )}
+          {descriptor?.supports_load_policy && (
+            <Form.Item
+              name="load_policy"
+              label={t("loadPolicy")}
+              extra={t("policyHint_" + policy)}
+            >
+              <Select
+                options={["on_demand", "preload", "resident"].map((value) => ({
+                  value,
+                  label: t("policy_" + value),
+                }))}
+              />
+            </Form.Item>
           )}
           <div className="form-grid">
             <Form.Item name="device" label={t("device")}>
@@ -734,7 +828,11 @@ export function ModelsPage() {
               <InputNumber min={1} max={3600} />
             </Form.Item>
             <Form.Item name="idle_seconds" label={t("idle")}>
-              <InputNumber min={1} max={86400} />
+              <InputNumber
+                min={1}
+                max={86400}
+                disabled={policy === "resident"}
+              />
             </Form.Item>
             <Form.Item
               name="enabled"
@@ -833,16 +931,22 @@ export function ModelsPage() {
               ["modelSource", t(modelSource(detail))],
               ["adapter", detail.adapter],
               ["state", t(detail.state)],
+              ...(supportsPolicy(detail)
+                ? [["loadPolicy", t("policy_" + detail.load_policy)]]
+                : []),
               ["device", detail.device],
               ["activeRequests", detail.active],
               ["lastUsed", formatDate(detail.last_used)],
-              ["lastError", detail.last_error || t("noError")],
+              ...(detail.state !== "error"
+                ? [["lastError", detail.last_error || t("noError")]]
+                : []),
             ].map(([key, value]) => (
               <div key={key}>
                 <span>{t(String(key))}</span>
                 <strong>{value}</strong>
               </div>
             ))}
+            {detail.state === "error" && <LoadFailure model={detail} />}
             <pre>{JSON.stringify(detail.config, null, 2)}</pre>
           </div>
         )}

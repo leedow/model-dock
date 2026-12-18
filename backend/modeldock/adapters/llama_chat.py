@@ -71,6 +71,7 @@ class LlamaChatAdapter(BaseAdapter):
         self.device = "cpu"
         self.settings: Settings | None = None
         self.process: asyncio.subprocess.Process | None = None
+        self.interrupted = False
         self.socket_dir: tempfile.TemporaryDirectory[str] | None = None
         self.chat = _LlamaChatClient({"base_url": "http://llama.local/v1", "model": "modeldock"})
 
@@ -103,6 +104,7 @@ class LlamaChatAdapter(BaseAdapter):
     async def load(self) -> None:
         if await self.health():
             return
+        self.interrupted = False
         assert self.settings is not None
         binary = self.settings.llama_server_path
         if binary is None or not binary.is_file() or not os.access(binary, os.X_OK):
@@ -221,6 +223,7 @@ class LlamaChatAdapter(BaseAdapter):
             await self.unload()
             raise DockError("Local text generation failed", "llama_inference_failed", 502) from None
         except (asyncio.CancelledError, GeneratorExit):
+            self.interrupted = True
             await self.unload()
             raise
 

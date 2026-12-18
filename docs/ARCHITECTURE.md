@@ -31,9 +31,17 @@ Redis 命令流有界保留；数据库 queued 扫描负责重启恢复。文本
 
 Each model has its own lifecycle lock. Admission accounts for active references, loaded instances and pending device reservations. Slow engine startup runs outside the device lock. Failed or cancelled loads release their reservations. If the CUDA sample may already include a pending allocation, the Worker waits outside the device lock and samples again when reservations change. An unload triggered by disabling a model checks the current enabled flag atomically, so a delayed drain cannot unload a re-enabled model.
 
-虚拟 GPU 默认 24576 MB。运行在 cpu 的模型不计入虚拟显存。资源不足时按最近使用时间释放无在途请求的模型；不足仍返回 `resource_exhausted`。维护循环仅回收空闲、无活跃请求的实例。
+虚拟 GPU 默认 24576 MB。运行在 cpu 的模型不计入虚拟显存。资源不足时按最近使用时间释放同设备上无在途请求的非驻留模型；不足仍返回 `resource_exhausted`。维护循环仅回收空闲、无活跃请求的实例。
 
 停用立即拒绝新提交，Worker 排空在途请求再卸载；已接收但尚未开始的调用可能因停用失败。修改运行配置要求模型未加载，且没有 queued/running 任务，防止任务悄然切换配置。
+
+### 加载任务与恢复 / Loading and recovery
+
+模型策略由 PostgreSQL 持久化。Worker 接管时在同一事务内更新模型的 `runtime_worker_id` 和运行状态。启动后新建的模型在首次绑定时持有行锁并核对 Redis 租约。旧 Worker 退出时仍会释放本地进程，数据库条件更新会跳过已交接的模型。控制命令与配置同事务提交，最新命令 ID 用于检查迟到的操作和加载结果。单 Worker 取得租约并启动心跳后按当前配置重建启动队列，优先加载启用的驻留模型，其次加载预加载模型。空闲释放后的预加载模型保持未加载，直到下一次请求、显式加载、重新启用或 Worker 重启。
+
+停用排空期间暂停该模型的任务调度，待在途调用完成和卸载处理结束后再检查排队任务。巡检也会处理已停用但没有缓存实例的未完成卸载。按模型共享加载任务，每个请求按原截止时间等待，不重置超时。对于按需加载与启动预加载，Worker 按控制命令 ID 和任务创建时间向同轮排队调用返回加载错误。请求取消不会终止其他调用仍需要的加载。巡检覆盖语音子进程与 llama.cpp。驻留恢复只重建引擎，不重放推理。重试次数和截止时间写入数据库，排队任务不能跳过退避期或重试上限。
+
+The single Worker rebuilds the startup list from persisted settings after acquiring its lease and starting the heartbeat. Residents precede preloads. Commands and configuration commit together. The latest command ID guards against stale outcomes. A separate runtime owner ID fences writes from a retiring Worker after takeover. Admission pauses during a drain, and reconciliation covers disabled models without cached engines. Queued callers share the failure of an on-demand load or preload, while later requests may retry. Callers share initialization while retaining independent deadlines. Recovery restarts a speech or llama.cpp engine without replaying inference. Retry state persists across restarts.
 
 ## 取消与保留
 

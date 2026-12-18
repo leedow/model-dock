@@ -6,9 +6,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from modeldock.adapters import REGISTRY, descriptors, operations, validate_adapter
-from modeldock.entities import APIKey, CallLog, Grant, Model, Outbox, Task, User, WebSession
+from modeldock.adapters import REGISTRY, descriptors, operations, supports_load_policy, validate_adapter
+from modeldock.entities import APIKey, CallLog, Grant, Model, Outbox, Task, User, WebSession, uid
 from modeldock.errors import DockError
 from modeldock.infrastructure.runtime import wake
 from modeldock.model_descriptions import default_model_description
@@ -30,9 +31,50 @@ router = APIRouter(prefix="/api/v1", tags=["Management"])
 
 def model_public(model: Model) -> dict[str, Any]:
     return {
-        **{column.name: getattr(model, column.name) for column in Model.__table__.columns},
+        **{
+            column.name: getattr(model, column.name)
+            for column in Model.__table__.columns
+            if column.name not in {"control_id", "runtime_worker_id"}
+        },
         "operations": operations(model.adapter, model.config),
     }
+
+
+def queue_control(model: Model, kind: str) -> Outbox:
+    # The last command ID fences delayed controls, including disable/enable races.
+    model.control_id = uid()
+    model.load_retry_count = 0
+    model.next_load_retry_at = None
+    model.last_error = None
+    if kind == "load":
+        model.state = "loading"
+    return Outbox(id=model.control_id, kind=kind, target_id=model.id)
+
+
+def automatic_load(model: Model, changed: bool) -> Outbox | None:
+    if model.load_policy == "on_demand":
+        return None
+    if not supports_load_policy(model.adapter):
+        raise DockError(
+            "Adapter does not support load policies", "unsupported_load_policy", 400, "load_policy"
+        )
+    if model.enabled and changed:
+        return queue_control(model, "load")
+    return None
+
+
+async def commit_model(
+    session: AsyncSession, request: Request, model: Model, item: Outbox | None
+) -> dict[str, Any]:
+    if item:
+        session.add(item)
+    try:
+        await session.commit()
+    except IntegrityError:
+        raise DockError("Model name already exists", "duplicate_model", 409) from None
+    if item:
+        await wake(request.app.state.redis, kind=item.kind, target_id=model.id, outbox_id=item.id)
+    return model_public(model)
 
 
 def key_public(key: APIKey) -> dict[str, Any]:
@@ -147,13 +189,9 @@ async def create_model(body: ModelInput, request: Request, principal: Principal 
         await validate_binding(session, body)
         if "description" not in body.model_fields_set:
             body.description = default_model_description(body.adapter)
-        model = Model(**body.model_dump())
+        model = Model(id=uid(), **body.model_dump())
         session.add(model)
-        try:
-            await session.commit()
-        except IntegrityError:
-            raise DockError("Model name already exists", "duplicate_model", 409) from None
-        return model_public(model)
+        return await commit_model(session, request, model, automatic_load(model, True))
 
 
 @router.put("/models/{model_id}")
@@ -176,15 +214,15 @@ async def update_model(
         if model.state != "unloaded" or busy:
             raise DockError("Unload model and finish pending tasks before editing", "model_busy", 409)
         fields = body.model_dump()
+        if "load_policy" not in body.model_fields_set:
+            fields.pop("load_policy")
+        changed = not model.enabled or fields.get("load_policy", model.load_policy) != model.load_policy
         if "description" not in body.model_fields_set:
             fields.pop("description")
         for key, value in fields.items():
             setattr(model, key, value)
-        try:
-            await session.commit()
-        except IntegrityError:
-            raise DockError("Model name already exists", "duplicate_model", 409) from None
-        return model_public(model)
+        model.control_id = None
+        return await commit_model(session, request, model, automatic_load(model, changed))
 
 
 @router.post("/models/{model_id}/{action}", status_code=202)
@@ -196,32 +234,32 @@ async def model_action(model_id: str, action: str, request: Request, principal: 
         if not model:
             raise DockError("Model not found", "not_found", 404)
         model = await lock_model(session, model)
+        if action == "unload" and model.enabled and model.load_policy == "resident":
+            raise DockError("Disable the resident model before unloading", "resident_requires_disable", 409)
         if action == "unload" and model.state == "loading":
             raise DockError("Model is loading; wait for completion", "model_busy", 409)
         if action in {"enable", "load"}:
             validate_adapter(model.adapter, model.capability, model.config, True)
         item = None
         if action == "enable":
+            changed = not model.enabled
             model.enabled = True
+            item = automatic_load(model, changed)
+            if changed and not item:
+                model.control_id = None
         elif action == "disable":
             model.enabled = False
-            item = Outbox(kind="drain", target_id=model_id)
+            item = queue_control(model, "drain")
         elif action == "load":
             if not model.enabled:
                 raise DockError("Enable the model first", "model_disabled", 409)
             if model.state not in {"ready", "loading"}:
-                model.state = "loading"
-                item = Outbox(kind="load", target_id=model_id)
+                item = queue_control(model, "load")
         else:
             if model.active:
                 raise DockError("Model has in-flight requests", "model_busy", 409)
-            item = Outbox(kind="unload", target_id=model_id)
-        if item:
-            session.add(item)
-        await session.commit()
-    if item:
-        await wake(request.app.state.redis, kind=item.kind, target_id=model_id, outbox_id=item.id)
-    return model_public(model)
+            item = queue_control(model, "unload")
+        return await commit_model(session, request, model, item)
 
 
 @router.get("/keys")

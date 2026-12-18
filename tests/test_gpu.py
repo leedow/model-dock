@@ -290,12 +290,13 @@ async def test_admission_evicts_only_idle_models_on_selected_device(system, free
     worker.models = {
         "cpu": SimpleNamespace(device="cpu", memory_mb=0),
         "other": SimpleNamespace(device="cuda:1", memory_mb=7000),
-        "same": SimpleNamespace(device="cuda:0", memory_mb=5000),
+        "same": SimpleNamespace(device="cuda:0", memory_mb=5000, load_policy="preload"),
     }
     worker.active["same"] = int(active)
     removed = []
 
-    async def unload(key):
+    async def unload(key, *, automatic):
+        assert automatic
         removed.append(key)
         worker.models.pop(key)
 

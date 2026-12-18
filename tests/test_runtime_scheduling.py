@@ -293,7 +293,10 @@ async def manual_worker(system):
     async with asyncio.timeout(5):
         while await worker.redis.get(runtime.LEASE_KEY):
             await asyncio.sleep(0.01)
-    return client, Worker(app.state.sessions, worker.redis, worker.settings, app.state.storage)
+    fresh = Worker(app.state.sessions, worker.redis, worker.settings, app.state.storage)
+    await fresh.start()
+    await fresh.restore_models()
+    return client, fresh
 
 
 async def seed_tasks(worker, count, *, expired=False):

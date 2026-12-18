@@ -8,11 +8,13 @@ import signal
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
+from pydantic import ValidationError
 from redis.asyncio import Redis
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, case, delete, func, select, update
 
 from modeldock.adapters import REGISTRY
 from modeldock.adapters.base import BaseAdapter, ExecutionContext, InputFile, StreamEvent, execution_context
@@ -42,6 +44,40 @@ from modeldock.services.tasks import TERMINAL, record_task_log
 logger = logging.getLogger("modeldock.worker")
 
 
+RETRY_DELAYS = (10, 30, 60)
+RECOVERY_STABLE_SECONDS = 60
+PERMANENT_LOAD_ERRORS = {
+    "speech_dependencies_missing",
+    "model_files_missing",
+    "llama_weights_invalid",
+    "llama_engine_missing",
+    "unsupported_compute_type",
+    "gpu_disabled",
+    "invalid_adapter",
+    "adapter_not_implemented",
+    "validation_error",
+}
+
+
+@dataclass(frozen=True)
+class LoadFailure:
+    """Replay a failed initialization to queued callers without retaining a traceback."""
+
+    control_id: str | None
+    failed_at: float
+    error: dict[str, Any]
+    status: int
+
+    def check(self, model: Model, created_at: float) -> None:
+        if self.control_id != model.control_id or created_at > self.failed_at:
+            return
+        if self.error["code"] == "timeout":
+            raise TimeoutError
+        raise DockError(
+            self.error["message"], self.error["code"], self.status, self.error["param"], self.error["type"]
+        )
+
+
 class Worker:
     def __init__(self, sessions: Any, redis: Any, settings: Any, storage: Any):
         self.sessions, self.redis, self.settings, self.storage = sessions, redis, settings, storage
@@ -63,7 +99,12 @@ class Worker:
         self.cancel_pending: set[str] = set()
         self.jobs: dict[str, asyncio.Task[None]] = {}
         self.finalizers: set[asyncio.Task[None]] = set()
+        self.loading: dict[str, asyncio.Task[BaseAdapter | None]] = {}
+        self.load_waiters: dict[str, int] = defaultdict(int)
+        self.recovering_until: dict[str, float] = {}
+        self.load_failures: dict[str, LoadFailure] = {}
         self.controls: set[asyncio.Task[None]] = set()
+        self.restoring = False
         self.stop = asyncio.Event()
         self.resources = MockResourceProvider(settings.virtual_gpu_mb)
         self.cuda = CudaResourceProvider() if settings.gpu_enabled else None
@@ -74,9 +115,21 @@ class Worker:
         if not acquired:
             raise RuntimeError("Another Runtime Worker owns this deployment; v1 supports one worker")
         self.last_renewal = time.monotonic()
-        # An expired predecessor is fenced by its heartbeat before the lease may be reassigned.
+        # Fence the predecessor in the same transaction that takes over its models.
         async with self.sessions() as session:
-            await session.execute(update(Model).values(state="unloaded", active=0))
+            # A restart must not reset an exhausted recovery loop or a pending backoff.
+            keep_error = and_(
+                Model.enabled.is_(True), Model.load_policy == "resident", Model.state == "error"
+            )
+            automatic = and_(Model.enabled.is_(True), Model.load_policy.in_(["resident", "preload"]))
+            await session.execute(
+                update(Model).values(
+                    state=case((keep_error, "error"), (automatic, "loading"), else_="unloaded"),
+                    active=0,
+                    control_id=self.id,
+                    runtime_worker_id=self.id,
+                )
+            )
             # Control commands are obsolete after restart; only tasks are recovered.
             await session.execute(update(Outbox).where(Outbox.kind != "task").values(delivered=True))
             lost = list(
@@ -96,7 +149,10 @@ class Worker:
                     .returning(Task.id)
                 )
             )
+            if await self.redis.get(LEASE_KEY) != self.id:
+                raise RuntimeError("Runtime lease expired during startup")
             await session.commit()
+        self.restoring = True
         if lost:
             self.finalize(self.notify_lost(lost))
         await self.publish_snapshot()
@@ -117,30 +173,64 @@ class Worker:
         snapshot.update(online=True, worker_id=self.id, heartbeat=time.time(), loaded=len(self.adapters))
         await self.redis.set(SNAPSHOT_KEY, json.dumps(snapshot), ex=self.settings.worker_lease_seconds)
 
-    async def model_state(self, model_id: str, **values: Any) -> None:
-        async with self.sessions() as session:
-            await session.execute(update(Model).where(Model.id == model_id).values(**values))
-            await session.commit()
+    async def _bind_runtime(self, model: Model) -> None:
+        # Models created after startup have no owner yet. Check the lease once,
+        # under the row lock, before binding their first runtime transaction.
+        if model.runtime_worker_id == self.id:
+            return
+        if model.runtime_worker_id is not None or await self.redis.get(LEASE_KEY) != self.id:
+            raise DockError("Worker ownership changed", "worker_lost", 503)
+        model.runtime_worker_id = self.id
 
-    async def _unload_locked(self, model_id: str, *, disabled_only: bool = False) -> None:
+    async def _release_local(self, key: str) -> None:
+        if adapter := self.adapters.get(key):
+            await adapter.unload()
+        self.adapters.pop(key, None)
+        self.models.pop(key, None)
+        self.last_used.pop(key, None)
+        self.recovering_until.pop(key, None)
+
+    async def _unload_locked(
+        self,
+        model_id: str,
+        *,
+        disabled_only: bool = False,
+        command_id: str | None = None,
+        automatic: bool = False,
+    ) -> None:
         if self.active[model_id]:
             raise DockError("Model has in-flight requests", "model_busy", 409)
         # A delayed drain or maintenance snapshot may predate a later enable.
         # Check the live flag in the same write that starts the unload.
         async with self.sessions() as session:
-            transition = update(Model).where(Model.id == model_id)
+            transition = update(Model).where(
+                Model.id == model_id,
+                (Model.runtime_worker_id == self.id) | Model.runtime_worker_id.is_(None),
+            )
+            if command_id is not None:
+                transition = transition.where(Model.control_id == command_id)
+            if automatic:
+                transition = transition.where((Model.load_policy != "resident") | Model.enabled.is_(False))
             if disabled_only:
                 transition = transition.where(Model.enabled.is_(False))
-            if await session.scalar(transition.values(state="unloading").returning(Model.id)) is None:
+            model = await session.scalar(transition.values(state="unloading").returning(Model))
+            if model is None:
                 return
+            await self._bind_runtime(model)
             await session.commit()
-        adapter = self.adapters.get(model_id)
-        if adapter:
-            await adapter.unload()
-        self.adapters.pop(model_id, None)
-        self.models.pop(model_id, None)
-        self.last_used.pop(model_id, None)
-        await self.model_state(model_id, state="unloaded", last_error=None)
+        await self._release_local(model_id)
+        self.load_failures.pop(model_id, None)
+        async with self.sessions() as session:
+            await session.execute(
+                update(Model)
+                .where(
+                    Model.id == model_id,
+                    Model.state == "unloading",
+                    Model.runtime_worker_id == self.id,
+                )
+                .values(state="unloaded", last_error=None)
+            )
+            await session.commit()
 
     async def _reserve(self, model: Model) -> None:
         while True:
@@ -202,9 +292,15 @@ class Worker:
             other = self.models.get(candidate)
             lock = self.model_locks[candidate]
             # Never wait for another loader while holding a device lock.
-            if other and other.device == model.device and not self.active[candidate] and not lock.locked():
+            if (
+                other
+                and other.device == model.device
+                and other.load_policy != "resident"
+                and not self.active[candidate]
+                and not lock.locked()
+            ):
                 async with lock:
-                    await self._unload_locked(candidate)
+                    await self._unload_locked(candidate, automatic=True)
                 remaining = await available()
         if isinstance(remaining, asyncio.Event):
             return remaining
@@ -212,89 +308,282 @@ class Worker:
             raise DockError("Insufficient memory on selected device", "resource_exhausted", 503)
         return None
 
-    async def load(self, model: Model, *, control: bool = False) -> BaseAdapter | None:
-        # A cancelled loading transaction expires its ORM instance on rollback.
-        model_id = model.id
-        async with self.model_locks[model_id]:
-            existing = self.adapters.get(model_id)
-            if existing is not None:
-                if not isinstance(existing, LlamaChatAdapter) or await existing.health():
-                    return existing
-                await existing.unload()
-                self.adapters.pop(model_id)
-                self.models.pop(model_id)
-            adapter: BaseAdapter | None = None
-            try:
+    async def load(
+        self, model: Model, *, control: bool = False, trigger: str = "request"
+    ) -> BaseAdapter | None:
+        """One independent load per model. Caller deadlines never cancel other waiters."""
+        key = model.id
+        job = self.loading.get(key)
+        if job is None or job.done():
+            job = asyncio.create_task(self._load_once(key, control, trigger))
+            self.loading[key] = job
+
+            def completed(done: asyncio.Task[BaseAdapter | None]) -> None:
+                if self.loading.get(key) is done:
+                    self.loading.pop(key)
+                if not done.cancelled():
+                    done.exception()  # The last waiter may have disconnected.
+
+            job.add_done_callback(completed)
+        self.load_waiters[key] += 1
+        try:
+            result = await asyncio.shield(job)
+        except asyncio.CancelledError:
+            if job.cancelled() and not self.stop.is_set():
+                if control:
+                    return None
                 async with self.sessions() as session:
-                    current = await session.get(Model, model_id)
-                    if current is None:
-                        raise DockError("Model not found", "not_found", 404)
-                    model = await lock_model(session, current)
-                    # A drain/unload may supersede an already delivered load command.
-                    # Never let that stale command resurrect a model after configuration edits.
-                    if control and model.state != "loading":
-                        return None
-                    if not model.enabled:
-                        raise DockError("Model disabled", "model_disabled", 409)
-                    config, connection = await adapter_config(session, model)
-                    cls = REGISTRY.get(model.adapter)
-                    if not cls:
-                        raise DockError("Adapter is not implemented", "adapter_not_implemented")
-                    adapter = cls(config)
-                    if isinstance(adapter, LocalSpeechAdapter):
-                        adapter.device = model.device
-                    if isinstance(adapter, LlamaChatAdapter):
-                        adapter.configure_runtime(self.settings, model.device)
-                    if connection:
-                        if not isinstance(adapter, RemoteAdapter):
-                            raise DockError("Connection requires remote adapter", "invalid_adapter")
-                        adapter.bind_credentials(
-                            decrypt_key(self.settings, connection.encrypted_api_key), connection.provider
-                        )
-                    model.state, model.last_error = "loading", None
-                    await session.commit()
-                if model.device != "cpu":
-                    await self._reserve(model)
-                await adapter.load()
-                if not await adapter.health():
-                    raise DockError("Adapter health check failed", "adapter_unhealthy", 503)
-                await self.model_state(model_id, state="ready", last_error=None)
-            except BaseException as exc:
-                try:
-                    if adapter:
-                        await adapter.unload()
-                finally:
-                    self._release_reservation(model_id)
-                message = (
-                    exc.error["message"]
-                    if isinstance(adapter, LlamaChatAdapter) and isinstance(exc, DockError)
-                    else "Model loading failed"
+                    if not await session.scalar(select(Model.enabled).where(Model.id == key)):
+                        raise DockError("Model is disabled", "model_disabled", 409) from None
+            queue = self.queues.get(key)
+            if (
+                not control
+                and model.load_policy == "on_demand"
+                and self.load_waiters[key] == 1
+                and self.active[key] <= 1
+                and not (queue and (queue.background or queue.realtime))
+                and not job.done()
+            ):
+                # No other waiter or controller owns this on-demand reservation.
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+            raise
+        finally:
+            self.load_waiters[key] -= 1
+            if not self.load_waiters[key]:
+                self.load_waiters.pop(key)
+        if result is None and not control:
+            # A stale control was discarded while this request was joining it.
+            return await self.load(model)
+        return result
+
+    async def _mark_stable(self, key: str) -> None:
+        if key not in self.recovering_until or time.monotonic() < self.recovering_until[key]:
+            return
+        model = self.models[key]
+        if model.load_retry_count:
+            async with self.sessions() as session:
+                await session.execute(
+                    update(Model)
+                    .where(
+                        Model.id == key,
+                        Model.runtime_worker_id == self.id,
+                        Model.control_id == model.control_id,
+                        Model.state == "ready",
+                    )
+                    .values(load_retry_count=0)
                 )
-                await self.model_state(model_id, state="error", last_error=message)
-                raise
-            self.adapters[model_id], self.models[model_id] = adapter, model
-            self._release_reservation(model_id)
-            self.last_used[model_id] = time.time()
+                await session.commit()
+            model.load_retry_count = 0
+        self.recovering_until.pop(key, None)
+
+    async def _load_once(self, key: str, control: bool, trigger: str) -> BaseAdapter | None:
+        async with self.model_locks[key]:
+            existing = self.adapters.get(key)
+            recovering = False
+            unstable = False
+            if existing is not None:
+                if (
+                    not isinstance(existing, (LlamaChatAdapter, LocalSpeechAdapter))
+                    or await existing.health()
+                ):
+                    await self._mark_stable(key)
+                    if control:
+                        async with self.sessions() as session:
+                            await session.execute(
+                                update(Model)
+                                .where(
+                                    Model.id == key,
+                                    Model.runtime_worker_id == self.id,
+                                    Model.enabled.is_(True),
+                                    Model.state == "loading",
+                                )
+                                .values(
+                                    state="ready",
+                                    last_error=None,
+                                    next_load_retry_at=None,
+                                )
+                            )
+                            await session.commit()
+                    return existing
+                # Cancellation deliberately terminates a local engine to stop inference.
+                recovering = self.models[key].load_policy == "resident" and not existing.interrupted
+                unstable = key in self.recovering_until
+                await self._release_local(key)
+            async with self.sessions() as session:
+                current = await session.get(Model, key)
+                if current is None:
+                    raise DockError("Model not found", "not_found", 404)
+                model = await lock_model(session, current)
+                await self._bind_runtime(model)
+                if not model.enabled:
+                    raise DockError("Model is disabled", "model_disabled", 409)
+                resident = model.load_policy == "resident"
+                if recovering and resident and model.state == "ready":
+                    if unstable:
+                        # A just-restarted process exited before proving stable.
+                        count = model.load_retry_count
+                        model.next_load_retry_at = (
+                            time.time() + RETRY_DELAYS[count] if count < len(RETRY_DELAYS) else None
+                        )
+                        model.state = "error"
+                        model.last_error = "Resident engine stopped during recovery (adapter_unhealthy)"
+                        await session.commit()
+                    else:
+                        model.load_retry_count = 0
+                if resident and model.state == "error":
+                    due = model.next_load_retry_at
+                    if due is None:
+                        raise DockError(
+                            "Resident model requires administrator action", "model_load_failed", 503
+                        )
+                    if due > time.time():
+                        raise DockError(f"Model recovery scheduled at {due:.0f}", "model_retry_pending", 503)
+                    model.load_retry_count += 1
+                    model.next_load_retry_at = None
+                    trigger = "retry"
+                elif control and model.state != "loading" and not (resident and model.state == "ready"):
+                    return None
+                config, connection = await adapter_config(session, model)
+                model.state, model.last_error = "loading", None
+                await session.commit()
+
+            adapter: BaseAdapter | None = None
+            started = time.monotonic()
+            attempt = model.load_retry_count
+            ownership = and_(
+                Model.id == key,
+                Model.runtime_worker_id == self.id,
+                Model.control_id == model.control_id,
+                Model.enabled.is_(True),
+                Model.state == "loading",
+            )
+            metrics = {"model_id": key, "load_trigger": trigger, "load_retry_count": attempt}
+            try:
+                cls = REGISTRY.get(model.adapter)
+                if cls is None:
+                    raise DockError("Adapter is not implemented", "adapter_not_implemented")
+                adapter = cls(config)
+                if isinstance(adapter, LocalSpeechAdapter):
+                    adapter.device = model.device
+                    adapter.worker_managed = True
+                if isinstance(adapter, LlamaChatAdapter):
+                    adapter.configure_runtime(self.settings, model.device)
+                if connection:
+                    if not isinstance(adapter, RemoteAdapter):
+                        raise DockError("Connection requires remote adapter", "invalid_adapter")
+                    adapter.bind_credentials(
+                        decrypt_key(self.settings, connection.encrypted_api_key), connection.provider
+                    )
+                async with asyncio.timeout(model.timeout_seconds):
+                    if model.device != "cpu":
+                        await self._reserve(model)
+                    await adapter.load()
+                    if not await adapter.health():
+                        raise DockError("Adapter health check failed", "adapter_unhealthy", 503)
+                async with self.sessions() as session:
+                    accepted = await session.scalar(
+                        update(Model)
+                        .where(ownership)
+                        .values(state="ready", last_error=None, next_load_retry_at=None)
+                        .returning(Model.id)
+                    )
+                    if accepted is None or self.stop.is_set():
+                        raise DockError("Model loading superseded", "model_disabled", 409)
+                    await session.commit()
+            except BaseException as exc:
+                if adapter:
+                    with contextlib.suppress(Exception):
+                        await adapter.unload()
+                if isinstance(exc, asyncio.CancelledError):
+                    async with self.sessions() as session:
+                        await session.execute(update(Model).where(ownership).values(state="unloaded"))
+                        await session.commit()
+                    raise
+                code = exc.error["code"] if isinstance(exc, DockError) else "model_load_failed"
+                if isinstance(exc, TimeoutError):
+                    code = "timeout"
+                elif isinstance(exc, ValidationError):
+                    code = "validation_error"
+                retry_at = None
+                if resident and code not in PERMANENT_LOAD_ERRORS and attempt < len(RETRY_DELAYS):
+                    retry_at = time.time() + RETRY_DELAYS[attempt]
+                message = exc.error["message"] if isinstance(exc, DockError) else "Model loading failed"
+                if isinstance(adapter, LocalSpeechAdapter) or resident:
+                    message = f"{message} ({code})"
+                failure = exc if isinstance(exc, DockError) else DockError(message, code, 503)
+                failed_at = time.time()
+                async with self.sessions() as session:
+                    recorded = await session.scalar(
+                        update(Model)
+                        .where(ownership)
+                        .values(state="error", last_error=message, next_load_retry_at=retry_at)
+                        .returning(Model.id)
+                    )
+                    await session.commit()
+                if recorded and not resident:
+                    self.load_failures[key] = LoadFailure(
+                        model.control_id, failed_at, failure.error, failure.status
+                    )
+                logger.warning(
+                    "model_load_failed",
+                    extra={
+                        **metrics,
+                        "error_code": code,
+                        "load_ms": round((time.monotonic() - started) * 1000, 3),
+                    },
+                )
+                if isinstance(exc, (DockError, TimeoutError)):
+                    raise
+                raise failure from None
+            finally:
+                self._release_reservation(key)
+            self.adapters[key], self.models[key] = adapter, model
+            if resident and (recovering or attempt):
+                self.recovering_until[key] = time.monotonic() + RECOVERY_STABLE_SECONDS
+            self.last_used[key] = time.time()
+            logger.info(
+                "model_loaded", extra={**metrics, "load_ms": round((time.monotonic() - started) * 1000, 3)}
+            )
             return adapter
 
-    async def control(self, kind: str, model_id: str) -> None:
+    async def control(
+        self, kind: str, model_id: str, command_id: str | None = None, *, trigger: str = "control"
+    ) -> None:
         try:
             async with self.sessions() as session:
                 model = await session.get(Model, model_id)
-            if model is None:
+            if model is None or (command_id is not None and model.control_id != command_id):
                 return
             if kind == "load":
-                await asyncio.wait_for(self.load(model, control=True), timeout=model.timeout_seconds)
+                await self.load(model, control=True, trigger=trigger)
             elif kind in {"unload", "drain"}:
-                if kind == "drain" and self.active[model_id]:
-                    await self.draining.setdefault(model_id, asyncio.Event()).wait()
-                async with self.model_locks[model_id]:
-                    await self._unload_locked(model_id, disabled_only=kind == "drain")
-        except DockError as exc:
-            await self.model_state(model_id, last_error=exc.error["message"])
+                if kind == "drain" and (model.enabled or model_id in self.draining):
+                    return
+                try:
+                    if kind == "drain":
+                        drained = self.draining[model_id] = asyncio.Event()
+                        if job := self.loading.get(model_id):
+                            job.cancel()
+                        if self.active[model_id]:
+                            await drained.wait()
+                    async with self.model_locks[model_id]:
+                        await self._unload_locked(
+                            model_id,
+                            disabled_only=kind == "drain",
+                            command_id=command_id,
+                            automatic=kind == "unload",
+                        )
+                finally:
+                    if kind == "drain":
+                        self.draining.pop(model_id, None)
+                        if model_id in self.queues:
+                            self.schedule(model_id)
+        except (DockError, TimeoutError):
+            # The load owner records its result conditionally, never overwrite a newer command.
+            return
         except Exception:
             logger.exception("model_control_failed", extra={"model_id": model_id})
-            await self.model_state(model_id, state="error", last_error="Runtime control failed")
 
     async def execute(self, item: Pending) -> None:
         task_id = item.task_id
@@ -317,10 +606,17 @@ class Worker:
                     return
                 model = await session.scalar(
                     update(Model)
-                    .where(Model.id == task.model_id)
+                    .where(
+                        Model.id == task.model_id,
+                        (Model.runtime_worker_id == self.id) | Model.runtime_worker_id.is_(None),
+                    )
                     .values(active=Model.active + 1)
                     .returning(Model)
                 )
+                if model is None:
+                    # Roll back the claim so the current owner can still run it.
+                    return
+                await self._bind_runtime(model)
                 await session.commit()
                 claimed = True
             if model is None or not model.enabled:
@@ -335,6 +631,8 @@ class Worker:
                 raise TimeoutError
             async with asyncio.timeout(remaining):
                 start_load = time.monotonic()
+                if failure := self.load_failures.get(model.id):
+                    failure.check(model, task.created_at)
                 adapter = await self.load(model)
                 assert adapter is not None
                 load_ms = (time.monotonic() - start_load) * 1000
@@ -523,7 +821,10 @@ class Worker:
                 return False
             await session.execute(
                 update(Model)
-                .where(Model.id == task.model_id)
+                .where(
+                    Model.id == task.model_id,
+                    Model.runtime_worker_id == self.id,
+                )
                 .values(active=Model.active - 1, last_used=time.time())
             )
             await session.commit()
@@ -555,6 +856,7 @@ class Worker:
         queue = self.queues[model_id]
         while (
             not self.stop.is_set()
+            and model_id not in self.draining
             and self.active[model_id] < queue.limit
             and (item := queue.take()) is not None
         ):
@@ -572,7 +874,7 @@ class Worker:
             self.cancel_pending.discard(item.task_id)
             self.jobs.pop(item.task_id, None)
             self.active[model_id] -= 1
-            if not self.active[model_id] and (event := self.draining.pop(model_id, None)):
+            if not self.active[model_id] and (event := self.draining.get(model_id)):
                 event.set()
             self.schedule(model_id)
 
@@ -638,7 +940,7 @@ class Worker:
                     if hints and outbox_id in hints:
                         committed[target] = hints[outbox_id]
                 else:
-                    job = asyncio.create_task(self.control(kind, target))
+                    job = asyncio.create_task(self.control(kind, target, outbox_id))
                     self.controls.add(job)
                     job.add_done_callback(self.controls.discard)
 
@@ -726,26 +1028,82 @@ class Worker:
             due = (
                 self.last_used[key] + model.idle_seconds - now
                 for key, model in self.models.items()
-                if key in self.last_used and not self.active[key]
+                if key in self.last_used and not self.active[key] and model.load_policy != "resident"
             )
             await asyncio.sleep(min((delay for delay in due if 0 < delay < 1), default=1))
 
+    async def restore_models(self) -> None:
+        # After start() discards obsolete controls the current policy is authoritative.
+        try:
+            async with self.sessions() as session:
+                ids = list(
+                    await session.scalars(
+                        select(Model.id)
+                        .where(
+                            Model.enabled.is_(True),
+                            Model.state == "loading",
+                            Model.load_policy != "on_demand",
+                            Model.control_id == self.id,
+                        )
+                        .order_by((Model.load_policy == "resident").desc(), Model.created_at, Model.id)
+                    )
+                )
+            for key in ids:
+                if self.stop.is_set():
+                    return
+                await self.control("load", key, self.id, trigger="startup")
+        except Exception:
+            # The regular reconciliation pass will pick up any unfinished startup loads.
+            logger.exception("startup_load_interrupted")
+        finally:
+            self.restoring = False
+
     async def maintain_models(self) -> None:
+        # Reconcile missed controls and persisted backoff in one read. An idle
+        # preload is "unloaded" and must never be queued by this scan.
+        pending = Model.state == "loading"
+        if self.restoring:
+            pending = pending & Model.control_id.is_distinct_from(self.id)
+        due = and_(
+            Model.load_policy == "resident", Model.state == "error", Model.next_load_retry_at <= time.time()
+        )
         async with self.sessions() as session:
-            disabled = set(await session.scalars(select(Model.id).where(Model.enabled.is_(False))))
-        for key in list(self.models):
+            rows = (
+                await session.execute(
+                    select(Model.id, Model.enabled).where(
+                        (Model.enabled.is_(False) & (Model.state != "unloaded")) | pending | due
+                    )
+                )
+            ).all()
+        disabled = {key for key, enabled in rows if not enabled}
+        recover = {key for key, enabled in rows if enabled}
+        for key in set(self.models) | disabled:
             lock = self.model_locks[key]
-            if self.active[key] or lock.locked():
+            if self.active[key] or key in self.draining or lock.locked():
                 continue
             async with lock:
                 model = self.models.get(key)
                 adapter = self.adapters.get(key)
-                if model and (
-                    key in disabled
-                    or time.time() - self.last_used.get(key, time.time()) >= model.idle_seconds
-                    or (isinstance(adapter, LlamaChatAdapter) and not await adapter.health())
+                if key in disabled:
+                    await self._unload_locked(key, disabled_only=True)
+                elif not model:
+                    continue
+                elif (
+                    isinstance(adapter, (LlamaChatAdapter, LocalSpeechAdapter)) and not await adapter.health()
                 ):
-                    await self._unload_locked(key, disabled_only=key in disabled)
+                    if model.load_policy == "resident":
+                        recover.add(key)
+                    else:
+                        await self._unload_locked(key, automatic=True)
+                elif model.load_policy == "resident":
+                    await self._mark_stable(key)
+                elif time.time() - self.last_used[key] >= model.idle_seconds:
+                    await self._unload_locked(key, automatic=True)
+        for key in recover:
+            if key not in self.loading and not self.stop.is_set():
+                job = asyncio.create_task(self.control("load", key, trigger="recovery"))
+                self.controls.add(job)
+                job.add_done_callback(self.controls.discard)
 
     async def maintenance(self) -> None:
         now = time.time()
@@ -864,6 +1222,7 @@ class Worker:
         listener = asyncio.create_task(self.listen(latest[0][0] if latest else "0-0"))
         services = [
             asyncio.create_task(self.heartbeat()),
+            asyncio.create_task(self.restore_models()),
             asyncio.create_task(self.periodic(self.recover, 1)),
             asyncio.create_task(self.periodic(self.check_cancellations, 1)),
             asyncio.create_task(self.monitor_models()),
@@ -886,10 +1245,18 @@ class Worker:
             for control in self.controls:
                 control.cancel()
             await asyncio.gather(*self.jobs.values(), *self.controls, return_exceptions=True)
+            for loader in self.loading.values():
+                loader.cancel()
+            await asyncio.gather(*self.loading.values(), return_exceptions=True)
             await asyncio.gather(*self.finalizers, return_exceptions=True)
             for model_id in list(self.adapters):
                 async with self.model_locks[model_id]:
-                    await self._unload_locked(model_id)
+                    try:
+                        await self._unload_locked(model_id)
+                    finally:
+                        # A successor may already own the database row.
+                        if model_id in self.adapters:
+                            await self._release_local(model_id)
             with contextlib.suppress(Exception):
                 await self.redis.eval(
                     "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",

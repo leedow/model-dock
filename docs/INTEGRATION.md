@@ -14,9 +14,9 @@ This guide follows preparation → authentication → model selection → inputs
 
 ## 1. 确认模型已准备并获得授权 / Confirm model readiness and access
 
-请管理员配置并启用目标模型，将模型授权给调用账号；首次调用由 Worker 按需加载。可先用在线测试确认部署就绪。默认四个 Mock 仅用于跑通流程。
+请管理员配置并启用目标模型，将模型授权给调用账号；Worker 默认在首次调用时加载，本地模型也可预加载或保持驻留。可先用在线测试确认部署就绪。默认四个 Mock 仅用于跑通流程。
 
-Ask an administrator to configure/enable the model and grant your account access. The Worker loads it on first use. Check readiness in the playground. The four default Mock models exercise the integration flow.
+Ask an administrator to configure/enable the model and grant your account access. The Worker loads it on first use by default. Local models can also preload or stay resident. Check readiness in the playground. The four default Mock models exercise the integration flow.
 
 ## 2. 创建业务 Key，配置地址与鉴权 / Create an application key and configure authentication
 

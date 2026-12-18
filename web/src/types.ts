@@ -38,6 +38,7 @@ export interface AdapterDescriptor {
   capability: Capability | null;
   implemented: boolean;
   remote?: boolean;
+  supports_load_policy?: boolean;
   local_speech?: boolean;
   operations?: string[];
   input_schema?: Record<string, unknown>;
@@ -58,6 +59,9 @@ export interface Model {
   memory_mb: number;
   concurrency: number;
   timeout_seconds: number;
+  load_policy: "on_demand" | "preload" | "resident";
+  load_retry_count: number;
+  next_load_retry_at: number | null;
   idle_seconds: number;
   state: string;
   active: number;

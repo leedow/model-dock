@@ -28,7 +28,7 @@ export const zh = {
     "按以下顺序完成一次业务调用。管理员负责准备模型和授权，业务系统使用 ModelDock API Key 调用 /v1；厂商密钥由管理员配置，无需交给业务系统。",
   docGuideReadyTitle: "确认模型已准备并获得授权",
   docGuideReady:
-    "请管理员配置并启用目标模型，将模型授权给调用账号；首次调用由 Worker 按需加载。可先用在线测试确认部署就绪。默认四个 Mock 仅用于跑通流程。",
+    "请管理员配置并启用目标模型，将模型授权给调用账号；Worker 默认在首次调用时加载，本地模型也可预加载或保持驻留。可先用在线测试确认部署就绪。默认四个 Mock 仅用于跑通流程。",
   docGuideKeyTitle: "创建业务 Key，配置地址与鉴权",
   docGuideKey:
     "在 API Key 页面勾选所需模型并创建 Key，原文只展示一次；存入业务后端环境变量 MODELDock_API_KEY。业务 HTTP 地址用下方服务根地址并拼接 /v1/...；OpenAI SDK 的 base_url 则填服务根地址 + /v1。Key 不要放入前端页面或日志。",
@@ -479,6 +479,17 @@ export const zh = {
   memory: "预计显存 (MB)",
   concurrency: "最大并发",
   timeout: "超时 (秒)",
+  loadPolicy: "加载策略",
+  policy_on_demand: "按需加载",
+  policy_preload: "启动预加载",
+  policy_resident: "永久驻留",
+  policyHint_on_demand: "首次请求时加载，空闲超时后释放。",
+  policyHint_preload: "启动或启用时加载一次，空闲释放后等待下次请求。",
+  policyHint_resident: "启动或启用时加载，持续占用内存或显存。请先停用再卸载。",
+  residentDisable: "永久驻留的模型需先停用，执行中的任务结束后会自动卸载。",
+  loadBackoff: "{{seconds}} 秒后重试（{{attempt}}/3）",
+  loadContactAdmin: "自动恢复已停止，请联系管理员。",
+  loadStopped: "自动恢复已停止，请检查错误并手动重试。",
   idle: "空闲释放 (秒)",
   config: "Adapter 配置 (JSON)",
   virtualGPU: "虚拟 GPU",
@@ -721,7 +732,7 @@ const en: {
     "Follow these steps for a complete call. Administrators prepare models and grants; your application calls /v1 with a ModelDock API key. Provider credentials stay in administrator configuration.",
   docGuideReadyTitle: "Confirm model readiness and access",
   docGuideReady:
-    "Ask an administrator to configure/enable the model and grant your account access. The Worker loads it on first use. Check readiness in the playground. The four default Mock models exercise the integration flow.",
+    "Ask an administrator to configure/enable the model and grant your account access. The Worker loads it on first use by default. Local models can also preload or stay resident. Check readiness in the playground. The four default Mock models exercise the integration flow.",
   docGuideKeyTitle: "Create an application key and configure authentication",
   docGuideKey:
     "Create a key on the API Key page with the required model grants; its secret is shown once. Store it in your server environment as MODELDock_API_KEY. For HTTP use the service origin below plus /v1/...; for the OpenAI SDK use origin + /v1 as base_url. Keep keys out of browser code and logs.",
@@ -1224,6 +1235,22 @@ const en: {
   memory: "Estimated VRAM (MB)",
   concurrency: "Max concurrency",
   timeout: "Timeout (seconds)",
+  loadPolicy: "Load policy",
+  policy_on_demand: "On demand",
+  policy_preload: "Preload at startup",
+  policy_resident: "Keep resident",
+  policyHint_on_demand:
+    "Load on the first request and release after the idle timeout.",
+  policyHint_preload:
+    "Load once at startup or when enabled. After idle release, wait for the next request.",
+  policyHint_resident:
+    "Load at startup or when enabled and retain RAM or VRAM. Disable to unload.",
+  residentDisable:
+    "Disable this resident model to unload it after active requests finish.",
+  loadBackoff: "Retry {{attempt}}/3 in {{seconds}} s",
+  loadContactAdmin: "Automatic recovery stopped. Contact an administrator.",
+  loadStopped:
+    "Automatic recovery stopped. Check the error and retry manually.",
   idle: "Idle timeout (seconds)",
   config: "Adapter configuration (JSON)",
   virtualGPU: "Virtual GPU",
